@@ -6,29 +6,18 @@
 <style>
 /* Same layout as the Duett handbook: one 780px column, numbered section cards, grouped contents at the top */
 :root{
-  --bg:#EDEFF3; --surface:#FFFFFF; --surface2:#F6F7FA;
-  --ink:#13161C; --muted:#5A6272; --line:#D3D8E1;
-  --audio:#1F4E8C; --cv:#A5510B; --ok:#2C6E49;
-  --audio-soft:#E2EAF6; --cv-soft:#F7EADA; --ok-soft:#E1EFE6;
-  --shadow:0 1px 2px rgba(15,23,42,.06);
+  /* Farben: Aurora-Theme „Kante“ (dunkel, in beiden Farbschemata) */
+  --bg:#1B1C1E; --surface:#232427; --surface2:#2A2B2E;
+  --ink:#C9CBD0; --muted:#8B8E95; --line:#303135;
+  --audio:#4F9DB5; --cv:#D39B57; --ok:#6FB08A;
+  --audio-soft:#1C2D33; --cv-soft:#33291C; --ok-soft:#1D2B22;
+  --shadow:0 1px 2px rgba(0,0,0,.45); color-scheme:dark;
   --display:"Barlow Condensed",Impact,"Arial Narrow",sans-serif;
   --body:"IBM Plex Sans",system-ui,sans-serif;
   --mono:"IBM Plex Mono",ui-monospace,Consolas,monospace;
 }
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#0F1218; --surface:#171B23; --surface2:#1C212B;
-  --ink:#E4E8EF; --muted:#96A0B1; --line:#2A3140;
-  --audio:#7FAAE7; --cv:#E7A54F; --ok:#6FC08F;
-  --audio-soft:#18263A; --cv-soft:#2B2317; --ok-soft:#16281E;
-  --shadow:0 1px 2px rgba(0,0,0,.4); color-scheme:dark;
-}}
-:root[data-theme="dark"]{
-  --bg:#0F1218; --surface:#171B23; --surface2:#1C212B;
-  --ink:#E4E8EF; --muted:#96A0B1; --line:#2A3140;
-  --audio:#7FAAE7; --cv:#E7A54F; --ok:#6FC08F;
-  --audio-soft:#18263A; --cv-soft:#2B2317; --ok-soft:#16281E;
-  --shadow:0 1px 2px rgba(0,0,0,.4); color-scheme:dark;
-}
+
+
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
