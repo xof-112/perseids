@@ -293,7 +293,7 @@ static_assert(sizeof(kModTargetNames) / sizeof(kModTargetNames[0]) == sizeof(kMo
 
 // Plug-in version, shown in the display header and the algorithm description.
 // History in README.md (Versionen).
-#define PERSEIDS_NT_VERSION "0.29"
+#define PERSEIDS_NT_VERSION "0.30"
 const char* const kVersion = "v" PERSEIDS_NT_VERSION;
 
 // Level match. Swarm (overlapping grains) comes out louder than Spectra (one
@@ -2559,6 +2559,29 @@ bool BuildModOverview(PerseidsAlgorithm* a)
 // and nt_emu does not show renamed parameters. Kept as a hook.
 void UpdateModMarks(PerseidsAlgorithm* /*a*/) {}
 
+// Black text on a bright box. The disting NT does not show text in colour 0 (nt_emu and the VCV module do). On the NT:
+// clear the box in screen memory, draw the text bright, then invert the box. One byte holds two pixels; whole bytes only,
+// so their order does not matter (the box may grow by one pixel on either side).
+#if defined( __arm__ )
+void screenBox( int x0, int y0, int x1, int y1, bool invert )
+{
+	for ( int y=y0; y<=y1; ++y )
+		for ( int k=x0>>1; k<=x1>>1; ++k )
+			if ( y >= 0 && y < 64 && k >= 0 && k < 128 ) { uint8_t& b = NT_screen[ y * 128 + k ]; b = invert ? (uint8_t)~b : 0; }
+}
+#endif
+void drawInverted( int x0, int y0, int x1, int y1, int tx, int ty, const char* str, _NT_textAlignment align )
+{
+#if defined( __arm__ )
+	screenBox( x0, y0, x1, y1, false );
+	NT_drawText( tx, ty, str, 15, align );
+	screenBox( x0, y0, x1, y1, true );
+#else
+	NT_drawShapeI( kNT_rectangle, x0, y0, x1, y1, 15 );
+	NT_drawText( tx, ty, str, 0, align );
+#endif
+}
+
 bool draw(_NT_algorithm* self)
 {
     PerseidsAlgorithm* a = static_cast<PerseidsAlgorithm*>(self);
@@ -2589,8 +2612,7 @@ bool draw(_NT_algorithm* self)
     {
         std::strcpy(buff, "REC ");
         NT_intToString(buff + 4, e.capture.RecTrailSlot());
-        NT_drawShapeI(kNT_rectangle, 69, 0, 104, 9, 15); // clear of the version label
-        NT_drawText(72, 8, buff, 0);
+        drawInverted(69, 0, 104, 9, 72, 8, buff, kNT_textLeft); // clear of the version label
     }
     else
     {
