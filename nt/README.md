@@ -177,11 +177,13 @@ Die Version steht im Display neben „PERSEIDS“ und in der Algorithmus-Beschre
 | 0.27 | Amount-Zeile: links „Mod n <Ziel>“ (Name des Amount-Parameters folgt dem Ziel), rechts „40 % > +12 %“ |
 | 0.28 | Markierung und Ziel jetzt im Wert statt im Namen (nt_emu zeigt umbenannte Parameter nicht): modulierte Parameter „37% ~“, Übersicht „Mod 1   Blend 40 % > +12 %“; alle Mod-Ziele zeigen ihren Wert über `parameterString()` |
 | 0.29 | Slot-Seite wieder „Mod n amount   40 % > +12 %“ (ohne Ziel); die Mod overview hat eigene Zeilen „Mod n   Blend 40 % > +12 %“, die mit dem Amount gekoppelt sind; `HOLD`/`CLK` in der Fußzeile weiter links, damit `CLK` in nt_emu nicht mehr in `2 SIZE` steht |
+| 0.30 | Lädt am disting NT: Funktionen, die der NT nicht kennt, sind ersetzt; „REC n“ auf hellem Grund ist lesbar |
+| 0.31 | Nur noch 18,5 statt 50 KB schneller Codespeicher: `hot_code.txt` nennt den Code, der schnell bleiben muss, `place_dram.py` legt den Rest ins DRAM. Klang bitgleich |
 
 ## Stand
 
 - Nativ getestet (über 110 Prüfungen je Fassung, NT- und nt_emu-Fassung), DLL unter Wine mit einem nt_emu-artigen Host geladen und gespielt.
-- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. **Am NT selbst noch nicht getestet.**
+- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.31 dort noch nicht gemessen.
 - Firmware: Umbau der Engines bitgleich (Golden-Test vor/nach, 40 s Audio), Firmware-Link mit libDaisy geprüft.
 
 ## Offene Fragen

@@ -6,7 +6,7 @@ Perseids als natives Rack-Modul (22 HP). Im Modul läuft **derselbe Code wie auf
 
 ## Installieren
 
-Mit dem fertigen Paket: `3F4-Perseids-2.0.29-win-x64.vcvplugin` nach `%LOCALAPPDATA%\Rack2\plugins-win-x64\` legen und Rack neu starten. Rack entpackt es selbst. Das Modul steht dann unter **3F4 → Perseids**.
+Mit dem fertigen Paket: `3F4-Perseids-2.0.31-win-x64.zip` nach `%LOCALAPPDATA%\Rack2\plugins-win-x64\` entpacken (es entsteht der Ordner `3F4-Perseids`) und Rack neu starten. Das Modul steht dann unter **3F4 → Perseids**.
 
 Selbst bauen (MSYS2 MinGW 64 oder Linux/macOS, Rack SDK 2.x):
 

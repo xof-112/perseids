@@ -28,6 +28,11 @@ DISTRIBUTABLES += res README.md
 
 include $(RACK_DIR)/plugin.mk
 
+# No libgcc DLL next to the plug-in: link it statically, like libstdc++.
+ifdef ARCH_WIN
+	LDFLAGS += -static-libgcc
+endif
+
 build/ext/%.cpp.o: %.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
