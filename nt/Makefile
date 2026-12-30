@@ -144,9 +144,15 @@ render/render: render/render.cpp render/nt_raster.h test/stubs.h test/stubs.cpp 
 render: render/render
 	cd render && ./render > frames.txt && python3 render.py frames.txt perseids-screens.png screens
 
+# Guide: source docs/handbuch-quelle.html (text), appendix from the plug-in's
+# tables, 3F4 look from docs/stil_3f4.py → docs/perseids-nt-anleitung.html
+handbuch: test/sim
+	./test/sim --list | python3 docs/appendix.py docs/handbuch-quelle.html
+	python3 docs/stil_3f4.py docs/handbuch-quelle.html docs/perseids-nt-anleitung.html
+
 clean:
 	rm -rf build plugins emu/*.dll emu/*.exe test/sim test/sim_emu render/render render/frames.txt
 
 -include $(wildcard build/arm/*.d build/win/*.d)
 
-.PHONY: all check-syms win wintest test render clean
+.PHONY: all check-syms win wintest test render handbuch clean

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Draws the LFO waveforms as an inline SVG into the guide, from the plug-in's
-own ModShape():  ./test/sim --shapes | python3 docs/shapes.py docs/perseids-nt-anleitung.html
+own ModShape():  ./test/sim --shapes | python3 docs/shapes.py docs/handbuch-quelle.html
 Placed between <!-- shapes:start --> and <!-- shapes:end -->."""
 import html
 import random

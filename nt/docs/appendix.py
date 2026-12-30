@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes the appendix of the guide (pages + mod destinations) from the
-plug-in's own tables:  ./test/sim --list | python3 docs/appendix.py docs/perseids-nt-anleitung.html
+plug-in's own tables:  ./test/sim --list | python3 docs/appendix.py docs/handbuch-quelle.html
 The appendix sits between <!-- appendix:start --> and <!-- appendix:end -->."""
 import html
 import re
@@ -49,9 +49,14 @@ for idx, name in targets:
         where = home.get(name, "")
     trows.append("  <tr><td>%d</td><td>%s</td><td>%s</td></tr>" % (idx, e(name), e(where)))
 
+path = sys.argv[1]
+doc = open(path, encoding="utf-8").read()
+# Chapter number as in the table of contents.
+num = re.search(r'href="#anhang"><span class="tn">(\d+)', doc).group(1)
+
 block = """<!-- appendix:start -->
 <article class="patch-card" id="anhang">
-  <div class="ph"><div class="num">12</div><div class="ph-main"><h2>Anhang: Wo steht was</h2></div></div>
+  <div class="ph"><div class="num">%s</div><div class="ph-main"><h2>Anhang: Wo steht was</h2></div></div>
   <div class="pb">
   <p>Erzeugt aus den Tabellen des Plug-ins (<code>./test/sim --list | python3 docs/appendix.py …</code>), passt also immer zur Version.</p>
   <h3>Parameterseiten in Menü-Reihenfolge</h3>
@@ -65,16 +70,8 @@ block = """<!-- appendix:start -->
   </table></div>
   <a class="backtop" href="#inhalt">↑ zum Inhalt</a></div>
 </article>
-<!-- appendix:end -->""" % ("\n".join(rows), dict((n, i) for i, n in targets).get("Dry/Wet", -1), "\n".join(trows))
+<!-- appendix:end -->""" % (num, "\n".join(rows), dict((n, i) for i, n in targets).get("Dry/Wet", -1), "\n".join(trows))
 
-path = sys.argv[1]
-doc = open(path, encoding="utf-8").read()
-if "<!-- appendix:start -->" in doc:
-    doc = re.sub(r"<!-- appendix:start -->.*?<!-- appendix:end -->", lambda m: block, doc, flags=re.S)
-else:
-    doc = doc.replace("</section>\n<footer>", block + "\n</section>\n<footer>", 1)
-toc = '<li><a class="tl" href="#anhang"><span class="tn">12</span><span class="tt">Anhang: Wo steht was</span></a></li>'
-if toc not in doc:
-    doc = re.sub(r'(<li><a class="tl" href="#grenzen">.*?</li>)', lambda m: m.group(1) + "\n" + toc, doc, count=1, flags=re.S)
+doc = re.sub(r"<!-- appendix:start -->.*?<!-- appendix:end -->", lambda m: block, doc, flags=re.S)
 open(path, "w", encoding="utf-8").write(doc)
 print("appendix: %d pages, %d targets" % (len(rows), len(targets)))
