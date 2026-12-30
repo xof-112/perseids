@@ -18,6 +18,7 @@ uint8_t           NT_screen[128 * 64];
 int16_t        g_params[256];
 int            g_draws    = 0;
 int            g_textOob  = 0;
+std::vector<std::string> g_texts;
 int            g_shapeOob = 0;
 _NT_algorithm* g_alg      = nullptr;
 void (*g_parameterChanged)(_NT_algorithm*, int) = nullptr;
@@ -63,6 +64,7 @@ static int textWidth(const char* s, _NT_textSize z)
 void NT_drawText(int x, int y, const char* s, int c, _NT_textAlignment al, _NT_textSize z)
 {
     ++g_draws;
+    g_texts.push_back(s);
     if(g_logDraw)
         printf("T %d %d %d %d %d %s\n", x, y, c, static_cast<int>(al), static_cast<int>(z), s);
 #ifdef RENDER_LOG

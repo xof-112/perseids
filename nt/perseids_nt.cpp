@@ -158,7 +158,13 @@ enum
     kParamModShape1,                     // per slot: internal LFO waveform
     kParamModLine1 = kParamModShape1 + 12, // per slot: the Mod overview line (mirrors the amount)
 
-    kNumParams = kParamModLine1 + 12,
+    // Clock page (Clock in itself keeps its old index)
+    kParamClockRes = kParamModLine1 + 12, // pulses per beat
+    kParamBeatsBar,
+    kParamResetIn,
+    kParamResync, // confirm: the next clock edge is the "one"
+
+    kNumParams,
 };
 
 // Mod slot layout: slots 1–4 at kParamMod1 + slot × 5 (+ sync at
@@ -293,7 +299,7 @@ static_assert(sizeof(kModTargetNames) / sizeof(kModTargetNames[0]) == sizeof(kMo
 
 // Plug-in version, shown in the display header and the algorithm description.
 // History in README.md (Versionen).
-#define PERSEIDS_NT_VERSION "0.31"
+#define PERSEIDS_NT_VERSION "0.32"
 const char* const kVersion = "v" PERSEIDS_NT_VERSION;
 
 // Level match. Swarm (overlapping grains) comes out louder than Spectra (one
@@ -332,6 +338,8 @@ const char* const kRecStyle[] = {"PRS", "PLR", "CTR", nullptr};
 const char* const kResoScales[]  = {"Major", "Minor", "Pentatonic", nullptr};
 const char* const kResoTunings[] = {"Equal", "Just", nullptr};
 const char* const kMatchSpeeds[] = {"Slow", "Medium", "Fast", nullptr};
+const char* const kClockRes[]    = {"1 PPQN", "2 PPQN", "4 PPQN", "24 PPQN", nullptr};
+constexpr uint32_t kClockPpqn[]  = {1, 2, 4, 24};
 // Mod LFO sync to Clock in: LFO cycles per clock pulse (÷ = one cycle over N
 // pulses, × = N cycles per pulse). Free = the slot's own LFO rate.
 // "Rst …" = the slot's own LFO rate, but restarted on that grid (each pulse,
@@ -474,6 +482,13 @@ const _NT_parameter kParameterDefs[kNumParams] = {
 #define P_MOD_LINE(n) P_NUM("Mod " n, -100, 100, 0, kNT_unitHasStrings, 0)
     P_MOD_LINE("1") P_MOD_LINE("2") P_MOD_LINE("3") P_MOD_LINE("4") P_MOD_LINE("5") P_MOD_LINE("6")
     P_MOD_LINE("7") P_MOD_LINE("8") P_MOD_LINE("9") P_MOD_LINE("10") P_MOD_LINE("11") P_MOD_LINE("12")
+
+    // Where in the bar the clock is (display only so far). Mod sync keeps
+    // counting clock pulses, whatever these say.
+    P_ENUM("Clock res", 3, 0, kClockRes)
+    P_NUM("Beats/bar", 1, 16, 4, kNT_unitNone, 0)
+    NT_PARAMETER_CV_INPUT("Reset in", 0, 0)
+    {.name = "Resync", .min = 0, .max = 1, .def = 0, .unit = kNT_unitConfirm, .scaling = 0, .enumStrings = nullptr},
 };
 
 const uint8_t kPageTrails[]  = {kParamCount, kParamThreshold, kParamContRec,
@@ -506,8 +521,9 @@ const uint8_t kPageModOverview[] = {kParamModReset, ModParam(0, kModDest)}; // i
 const uint8_t kPageMod[kNumModSlots][kModPageParams] = {
     MOD_PAGE(0), MOD_PAGE(1), MOD_PAGE(2), MOD_PAGE(3), MOD_PAGE(4),  MOD_PAGE(5),
     MOD_PAGE(6), MOD_PAGE(7), MOD_PAGE(8), MOD_PAGE(9), MOD_PAGE(10), MOD_PAGE(11)};
-const uint8_t kPageRouting[] = {kParamInL, kParamInR, kParamRecIn, kParamClockIn, kParamOutL,
+const uint8_t kPageRouting[] = {kParamInL, kParamInR, kParamRecIn, kParamOutL,
                                 kParamOutLMode, kParamOutR, kParamOutRMode};
+const uint8_t kPageClock[]   = {kParamClockIn, kParamClockRes, kParamBeatsBar, kParamResetIn, kParamResync};
 
 const _NT_parameterPage kPages[] = {
     {.name = "Trails", .numParams = ARRAY_SIZE(kPageTrails), .group = 1, .unused = {0, 0}, .params = kPageTrails},
@@ -520,6 +536,7 @@ const _NT_parameterPage kPages[] = {
     {.name = "Mixer", .numParams = ARRAY_SIZE(kPageMixer), .group = 6, .unused = {0, 0}, .params = kPageMixer},
     {.name = "Display", .numParams = ARRAY_SIZE(kPageDisplay), .group = 8, .unused = {0, 0}, .params = kPageDisplay},
     {.name = "Routing", .numParams = ARRAY_SIZE(kPageRouting), .group = 7, .unused = {0, 0}, .params = kPageRouting},
+    {.name = "Clock", .numParams = ARRAY_SIZE(kPageClock), .group = 12, .unused = {0, 0}, .params = kPageClock},
     // Mod slots at the end, the overview first. Same group for the slots: the
     // cursor keeps its row from slot to slot.
     {.name = "Mod overview", .numParams = ARRAY_SIZE(kPageModOverview), .group = 11, .unused = {0, 0}, .params = kPageModOverview},
@@ -538,7 +555,7 @@ const _NT_parameterPage kPages[] = {
 };
 
 constexpr int kNumPages        = static_cast<int>(ARRAY_SIZE(kPages));
-constexpr int kModOverviewPage = 9;
+constexpr int kModOverviewPage = 10;
 // (kPages[kModOverviewPage] is "Mod overview"; checked in the tests.)
 
 // Specification: recording time each Trail can hold. Sets the DRAM request
@@ -734,6 +751,11 @@ struct PerseidsAlgorithm : public _NT_algorithm
     uint32_t clock_since;  // samples since the last rising edge
     float    clock_period; // samples between edges, 0 = not measured yet
     uint32_t clock_count;  // edges since the clock (re)appeared
+    // Position: pulses since the "one", for Clock res and Beats/bar.
+    uint32_t clock_pulse;
+    bool     clock_to_one; // reset or Resync seen: the next edge is the one
+    bool     reset_gate;
+    bool     resync_held;
     float cv_smooth[kNumModSlots];
     float   mod_prev[kNumModSlots][3]; // last chunk's mod on amount / offset / rate
     float   mod_out[kNumModSlots];     // what each slot puts out right now (offset + amount × source)
@@ -1023,6 +1045,10 @@ _NT_algorithm* construct(const _NT_algorithmMemoryPtrs& ptrs,
     a->clock_since  = 0;
     a->clock_period = 0.f;
     a->clock_count  = 0;
+    a->clock_pulse  = 0;
+    a->clock_to_one = false;
+    a->reset_gate   = false;
+    a->resync_held  = false;
     a->sample_clock = 0;
     a->ms_clock     = 0;
     a->ms_frac      = 0;
@@ -1245,10 +1271,29 @@ bool UpdateMod(PerseidsAlgorithm* a, const float* busFrames, int numFrames, int 
     const int  clock_bus = ParamValue(a, kParamClockIn);
     if(clock_bus > 0)
     {
-        const float* ck = busFrames + (clock_bus - 1) * numFrames + at;
+        const float*   ck       = busFrames + (clock_bus - 1) * numFrames + at;
+        const int      rst_bus  = ParamValue(a, kParamResetIn);
+        const float*   rst      = rst_bus > 0 ? busFrames + (rst_bus - 1) * numFrames + at : nullptr;
+        const uint32_t together = static_cast<uint32_t>(0.002f * sr);
         for(int i = 0; i < n; ++i)
         {
             ++a->clock_since;
+            if(rst)
+            {
+                if(!a->reset_gate && rst[i] > 1.f)
+                {
+                    a->reset_gate = true;
+                    // Up to 2 ms after a clock edge the reset belongs to that
+                    // edge (clock modules send both at once on start);
+                    // otherwise the next edge is the one.
+                    if(a->clock_seen && a->clock_since <= together)
+                        a->clock_pulse = 0;
+                    else
+                        a->clock_to_one = true;
+                }
+                else if(a->reset_gate && rst[i] < 0.5f)
+                    a->reset_gate = false;
+            }
             if(!a->clock_gate && ck[i] > 1.f)
             {
                 a->clock_gate = true;
@@ -1267,8 +1312,11 @@ bool UpdateMod(PerseidsAlgorithm* a, const float* busFrames, int numFrames, int 
                             ++a->clock_count;
                         edge = true;
                     }
-                    a->clock_seen  = true;
-                    a->clock_since = 0;
+                    // The first edge after power-up or a pause is the one, too.
+                    a->clock_pulse  = a->clock_seen && !a->clock_to_one ? a->clock_pulse + 1 : 0;
+                    a->clock_to_one = false;
+                    a->clock_seen   = true;
+                    a->clock_since  = 0;
                 }
             }
             else if(a->clock_gate && ck[i] < 0.5f)
@@ -1407,6 +1455,17 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
         a->eng->capture.ClearAll();
         a->lm_sp_lock = a->lm_sw_lock = 0.f; // new material: lock in again
         SetParamAudio(a, kParamClear, 0);
+    }
+    // "Resync": the next clock edge is the one.
+    // Acts once per press: a mapped gate may hold it up, and the host may take
+    // a few blocks to write the 0.
+    {
+        const bool pressed = a->v[kParamResync] != 0;
+        if(pressed && !a->resync_held)
+            a->clock_to_one = true;
+        if(pressed)
+            SetParamAudio(a, kParamResync, 0);
+        a->resync_held = pressed;
     }
     // "Reset all mods": every slot back to off, then the switch falls back.
     if(a->v[kParamModReset])
@@ -2759,8 +2818,18 @@ bool draw(_NT_algorithm* self)
     bool wants_clock = false;
     for(int m = 0; m < kNumModSlots; ++m)
         wants_clock = wants_clock || (a->mod_armed[m][kArmSync] != 0 && a->mod_armed[m][kArmDest] != 0);
-    if(a->clock_valid)
-        NT_drawText(168, 61, "CLK", 12, kNT_textLeft, kNT_textTiny);
+    if(a->clock_valid && !a->clock_to_one)
+    {
+        // Position "bar.beat"; the bars wrap after 999.
+        const uint32_t beat = a->clock_pulse / kClockPpqn[ParamValue(a, kParamClockRes) & 3];
+        const uint32_t bpb  = static_cast<uint32_t>(ParamValue(a, kParamBeatsBar));
+        int            len  = NT_intToString(buff, static_cast<int32_t>(beat / bpb % 999 + 1));
+        buff[len++]         = '.';
+        NT_intToString(buff + len, static_cast<int32_t>(beat % bpb + 1));
+        NT_drawText(168, 61, buff, 12, kNT_textLeft, kNT_textTiny);
+    }
+    else if(a->clock_valid)
+        NT_drawText(168, 61, "CLK", 12, kNT_textLeft, kNT_textTiny); // running, waiting for the one
     else if(wants_clock)
         NT_drawText(168, 61, "CLK?", 6, kNT_textLeft, kNT_textTiny); // synced slot, no clock arriving
     return true;

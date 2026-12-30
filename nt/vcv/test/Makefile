@@ -23,7 +23,7 @@ build/%.c.o: %.c
 	gcc $(CFLAGS) -c -o $@ $<
 
 host_test: host_test.cpp $(OBJ)
-	g++ $(CXXFLAGS) -o $@ $^
+	g++ $(CXXFLAGS) -o $@ $^ -ljansson
 
 render: all
 	python3 $(NT)/render/render.py frames.txt host-screens.png screens

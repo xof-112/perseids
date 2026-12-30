@@ -149,12 +149,15 @@ bool Host::Create(const _NT_factory* factory, std::vector<int32_t> specs, uint32
         Destroy();
         return false;
     }
-    names_.clear();
+    std::vector<std::string> names;
     for(int p = 0; p < NumParams(); ++p)
     {
         values_[p] = alg_->parameters[p].def;
-        names_.emplace_back(alg_->parameters[p].name ? alg_->parameters[p].name : "");
+        names.emplace_back(alg_->parameters[p].name ? alg_->parameters[p].name : "");
     }
+    // Same algorithm rebuilt: keep the strings, the panel may be reading them.
+    if(names != names_)
+        names_ = std::move(names);
     for(const auto& nv : values)
         for(int p = 0; p < NumParams(); ++p)
             if(nv.first == names_[p])
@@ -384,6 +387,47 @@ int Host::PageParam(int page, int i) const
         return i;
     const _NT_parameterPage& pg = pp->pages[page];
     return pg.params ? pg.params[i] : i;
+}
+
+const char* Host::PageName(int page) const
+{
+    const _NT_parameterPages* pp = Pages();
+    return pp && page >= 0 && page < static_cast<int>(pp->numPages) ? pp->pages[page].name : "";
+}
+
+bool Host::Assignable(int p) const
+{
+    if(!alg_ || p < 0 || p >= NumParams())
+        return false;
+    const _NT_parameter& d = alg_->parameters[p];
+    return d.unit != kNT_unitConfirm && d.unit < kNT_unitAudioInput && d.max > d.min;
+}
+
+int Host::FindParam(const std::string& name) const
+{
+    for(int p = 0; p < NumParams(); ++p)
+        if(name == ParamName(p))
+            return p;
+    return -1;
+}
+
+float Link(Host& host, KnobLink& link, int p, float knob)
+{
+    if(!host.Assignable(p))
+    {
+        link.dest = -2;
+        return knob;
+    }
+    const int   lo = host.ParamMin(p), hi = host.ParamMax(p);
+    const float range = static_cast<float>(hi - lo);
+    auto        ValueAt = [&](float x) { return lo + static_cast<int>(std::lround(x * range)); };
+    if(link.dest == p && std::fabs(knob - link.knob) > 1e-5f)
+        host.SetParam(p, ValueAt(knob)); // turned
+    else if(link.dest != p || ValueAt(knob) != host.ParamValue(p))
+        knob = static_cast<float>(host.ParamValue(p) - lo) / range; // follow
+    link.dest = p;
+    link.knob = knob;
+    return knob;
 }
 
 void Host::ClampMenu()

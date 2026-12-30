@@ -5,7 +5,7 @@
 namespace panel_layout
 {
 using namespace rack;
-constexpr int kHp = 22;
+constexpr int kHp = 22, kHpLarge = 34;
 inline Vec DisplayPos() { return mm2px(Vec(12.530f, 13.000f)); }
 inline Vec DisplaySize() { return mm2px(Vec(86.700f, 21.675f)); }
 inline Vec Pot(int k) { const float x[3] = {20.000f, 55.880f, 91.760f}; return mm2px(Vec(x[k], 50.000f)); }
@@ -25,4 +25,14 @@ inline Vec InputPos(int k)
 inline Vec Screw(int k) { const float x[2] = {7.500f, 104.260f}; const float y[2] = {3.000f, 3.000f}; return mm2px(Vec(x[k], y[k])); }
 constexpr int kNumScrews = 2;
 inline Vec OutputPos(int k) { const float x[2] = {84.000f, 98.000f}; return mm2px(Vec(x[k], 120.000f)); }
+// Assignable knobs of the large panel, row by row, and the baseline of their labels.
+constexpr int kNumSlotKnobs = 12;
+inline Vec Slot(int k)
+{
+    const float x[3] = {123.240f, 142.240f, 161.240f};
+    const float y[4] = {30.000f, 52.000f, 74.000f, 96.000f};
+    return mm2px(Vec(x[k % 3], y[k / 3]));
+}
+inline float SlotLabelDy() { return mm2px(8.400f); }
+constexpr float kLabelCapMm = 1.700f; // cap height of the labels
 } // namespace panel_layout

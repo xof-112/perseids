@@ -73,10 +73,23 @@ class Host
     // The value as the menu shows it.
     std::string ValueString(int p) const
     {
+        if(!alg_ || p < 0 || p >= NumParams())
+            return "";
         char b[kNT_parameterStringSize + 4];
         FormatValue(p, values_[p], b);
         return b;
     }
+
+    // The parameter pages as the menu lists them (for assigning knobs).
+    int         PageCount() const { return NumPages(); }
+    const char* PageName(int page) const;
+    int         PageItems(int page) const { return PageSize(page); }
+    int         PageItem(int page, int i) const { return PageParam(page, i); }
+    // A value a knob can set: no input/output routing, no triggers.
+    bool Assignable(int p) const;
+    int  FindParam(const std::string& name) const; // −1 = none
+    int  ParamMin(int p) const { return alg_->parameters[p].min; }
+    int  ParamMax(int p) const { return alg_->parameters[p].max; }
 
     const std::vector<int32_t>& Specs() const { return specs_; }
     bool                        MenuOpen() const { return menu_open_; }
@@ -134,6 +147,16 @@ class Host
     mutable std::atomic_flag lock_                 = ATOMIC_FLAG_INIT;
     int                      slot_                 = -1; // index in the host registry
 };
+
+// An assignable knob: turning it sets parameter `p` over its whole range, and
+// it follows when the parameter changes elsewhere (menu, preset, new target).
+struct KnobLink
+{
+    int   dest = -2; // target as last seen; −2 = never
+    float knob = 0.f;
+};
+// knob = the knob's position 0…1; returns where it should be now.
+float Link(Host& host, KnobLink& link, int p, float knob);
 
 // The host whose algorithm is being called on this thread (for the NT API).
 Host* Current();

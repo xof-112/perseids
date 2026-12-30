@@ -5,10 +5,13 @@
 #include <distingnt/api.h>
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 extern int16_t  g_params[256];
 extern int      g_draws;
 extern int      g_textOob;
+extern std::vector<std::string> g_texts; // every string drawn since the last clear()
 extern int      g_shapeOob;
 extern _NT_algorithm* g_alg;
 extern int      g_paramDefUpdates;

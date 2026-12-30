@@ -13,6 +13,7 @@
 #include "../perseids_nt.cpp"
 
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1165,6 +1166,94 @@ int main(int argc, char** argv)
         g_textOob = g_shapeOob = 0;
         draw(I.a);
         CHECK(g_textOob == 0 && g_shapeOob == 0, "Clock in: display on screen");
+        g_alg = A.a;
+    }
+
+    // --- Clock page: position bar.beat, Reset in, Resync ----------------------------
+    {
+        Inst I = Make(4, g_params);
+        g_alg  = I.a;
+        CHECK(!std::strcmp(kPages[9].name, "Clock") && !std::strcmp(kPages[8].name, "Routing")
+                  && kPages[9].numParams == 5 && kPages[9].params[0] == kParamClockIn,
+              "Clock page after Routing, Clock in on it");
+        bool routing_clean = true;
+        for(int k = 0; k < kPages[8].numParams; ++k)
+            routing_clean = routing_clean && kPages[8].params[k] != kParamClockIn;
+        CHECK(routing_clean && kParamClockRes == kParamModLine1 + 12, "Clock in left Routing, new parameters at the end");
+        CHECK(I.v[kParamClockRes] == 0 && I.v[kParamBeatsBar] == 4 && I.v[kParamResetIn] == 0,
+              "Clock defaults: 1 PPQN, 4 beats, no reset");
+        SetP(I, kParamResetIn, 4);
+        std::vector<float> bus(64 * 24);
+        // `count` pulses (2 ms) of `period` samples; one reset pulse `reset`
+        // samples after the first of them (-1 = none).
+        auto Pulses = [&](int count, int period, int reset, bool clock = true, bool resync = false) {
+            for(int i = 0; i < count * period; i += 24)
+            {
+                std::fill(bus.begin(), bus.end(), 0.f);
+                for(int k = 0; k < 24; ++k)
+                {
+                    const int t     = i + k;
+                    bus[2 * 24 + k] = clock && t % period < 96 ? 5.f : 0.f;
+                    bus[3 * 24 + k] = reset >= 0 && t >= reset && t < reset + 96 ? 5.f : 0.f;
+                }
+                if(resync)
+                    I.v[kParamResync] = 1; // a mapped gate, held
+                step(I.a, bus.data(), 6);
+            }
+        };
+        auto Shows = [&](const char* want) {
+            g_texts.clear();
+            draw(I.a);
+            return std::find(g_texts.begin(), g_texts.end(), std::string(want)) != g_texts.end();
+        };
+        Pulses(1, 240, -1, false); // an edge right at power-up is debounced away
+        Pulses(1, 12000, -1);
+        CHECK(!Shows("1.1") && !Shows("CLK"), "one edge is no clock yet");
+        Pulses(1, 12000, -1);
+        CHECK(Shows("1.2"), "no reset: the first edge is the one, the second shows 1.2");
+        Pulses(8, 12000, -1);
+        CHECK(Shows("3.2"), "ten pulses in: bar 3, beat 2");
+        Pulses(1, 12000, 6000);
+        CHECK(Shows("CLK"), "after a reset: CLK until the next edge");
+        Pulses(1, 12000, -1);
+        CHECK(Shows("1.1"), "the edge after the reset is the one");
+        Pulses(5, 12000, -1);
+        CHECK(Shows("2.2"), "counting on from there");
+        Pulses(1, 12000, 0);
+        CHECK(Shows("1.1"), "reset together with the clock: this very edge is the one");
+        Pulses(2, 12000, -1);
+        Pulses(1, 12000, 40);
+        CHECK(Shows("1.1"), "reset up to 2 ms after the edge belongs to it");
+        SetP(I, kParamBeatsBar, 3);
+        Pulses(4, 12000, -1);
+        CHECK(Shows("2.2"), "Beats/bar 3: the fifth beat is 2.2");
+        SetP(I, kParamBeatsBar, 4);
+        I.v[kParamResync] = 1;
+        Pulses(1, 12000, -1);
+        CHECK(Shows("1.1") && I.v[kParamResync] == 0, "Resync: the next edge is the one, the switch falls back");
+        Pulses(3, 12000, -1, true, true);
+        I.v[kParamResync] = 0;
+        CHECK(I.a->clock_pulse == 2, "Resync held up: acts once, not on every edge (pulse %u)", static_cast<unsigned>(I.a->clock_pulse));
+        SetP(I, kParamClockRes, 3);
+        Pulses(1, 504, 0);
+        Pulses(24 * 5 + 11, 504, -1);
+        CHECK(Shows("2.2"), "24 PPQN: beats of 24 pulses");
+        SetP(I, kParamClockRes, 2);
+        Pulses(1, 3000, 0);
+        Pulses(21, 3000, -1);
+        CHECK(Shows("2.2"), "4 PPQN: beats of 4 pulses");
+        I.a->clock_pulse = 4u * (999u * 4u + 3u);
+        CHECK(Shows("1.4"), "bars wrap after 999");
+        SetP(I, kParamBeatsBar, 16);
+        I.a->clock_pulse = 4u * (998u * 16u + 15u);
+        g_textOob        = 0;
+        CHECK(Shows("999.16") && g_textOob == 0, "longest position fits the display");
+        SetP(I, kParamClockRes, 0);
+        SetP(I, kParamBeatsBar, 4);
+        Pulses(12, 12000, -1, false);
+        CHECK(!Shows("CLK") && !I.a->clock_valid, "clock gone: no position");
+        Pulses(2, 12000, -1);
+        CHECK(Shows("1.2"), "after the pause the first edge is the one again");
         g_alg = A.a;
     }
 

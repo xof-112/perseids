@@ -3,6 +3,7 @@
 // follows the NT: 3 pots with push, 2 encoders with push, buttons, the
 // 256 × 64 display 1:1. Every control is a Rack parameter, so MIDI-Map can
 // learn each one; the encoders also have ◀ / ▶ buttons for note mapping.
+#include <atomic>
 #include <cmath>
 #include <mutex>
 
@@ -22,6 +23,12 @@ const _NT_factory* Factory()
 constexpr float kStepsPerTurn = 24.f; // encoder detents per full turn (and per MIDI CC sweep)
 constexpr int   kUiDivider    = 32;   // controls → host every 32 frames
 constexpr float kDrawHz       = 30.f;
+constexpr int   kNumSlots     = panel_layout::kNumSlotKnobs; // assignable knobs (large panel)
+// Factory targets, one row per area: what has no pot, encoder or button.
+const char* const kSlotDefaults[kNumSlots] = {"Partials", "Waveshape", "Umbra/Aurora",
+                                              "Ensemble", "Pitch Spectra", "Pitch Swarm",
+                                              "Spread", "Scatter", "Direction",
+                                              "Reso decay", "Reso pitch", "Hold"};
 constexpr float kRepeatDelayS = 0.4f, kRepeatRateS = 0.08f; // ◀ / ▶ held
 } // namespace
 
@@ -46,7 +53,8 @@ struct Perseids : Module
         REC_PARAM,
         HOLD_PARAM,
         MENU_PARAM,
-        PARAMS_LEN
+        SLOT_1_PARAM, // … 12 assignable knobs
+        PARAMS_LEN = SLOT_1_PARAM + kNumSlots
     };
     enum InputId
     {
@@ -68,6 +76,27 @@ struct Perseids : Module
         std::string getDisplayValueString() override { return "endless"; }
     };
 
+    // Assignable knobs show their target's name and value as on the NT.
+    struct SlotQuantity : ParamQuantity
+    {
+        int Slot() const { return paramId - SLOT_1_PARAM; }
+        std::string getLabel() override
+        {
+            Perseids* m = static_cast<Perseids*>(module);
+            const int p = m ? m->slot_dest[Slot()].load() : -1;
+            return p >= 0 ? string::f("Knob %d: %s", Slot() + 1, m->host.ParamName(p))
+                          : string::f("Knob %d (unassigned, right-click to assign)", Slot() + 1);
+        }
+        std::string getDisplayValueString() override
+        {
+            Perseids* m = static_cast<Perseids*>(module);
+            const int p = m ? m->slot_dest[Slot()].load() : -1;
+            return p >= 0 ? m->host.ValueString(p) : "";
+        }
+        // Typing a value would mean the knob position, not the parameter.
+        void setDisplayValueString(std::string) override {}
+    };
+
     nt_host::Host host;
     std::mutex    host_mutex; // held while the host is rebuilt (UI thread)
     float         sample_rate = 0.f;
@@ -77,6 +106,10 @@ struct Perseids : Module
     int   step_held[2][2]   = {};   // ◀ / ▶ state
     float step_timer[2][2]  = {};
     int   ui_div            = 0;
+
+    std::atomic<int>  slot_dest[kNumSlots]; // parameter index, −1 = nothing
+    nt_host::KnobLink slot_link[kNumSlots];
+    bool              large = false; // panel with the assignable knobs shown
     float draw_phase        = 0.f;
 
     Perseids()
@@ -109,7 +142,23 @@ struct Perseids : Module
         configOutput(OUT_R_OUTPUT, "Out R (NT output 2)");
         configBypass(IN_L_INPUT, OUT_L_OUTPUT);
         configBypass(IN_R_INPUT, OUT_R_OUTPUT);
+        for(int k = 0; k < kNumSlots; ++k)
+        {
+            configParam<SlotQuantity>(SLOT_1_PARAM + k, 0.f, 1.f, 0.f);
+            // Their values belong to the parameters behind them.
+            getParamQuantity(SLOT_1_PARAM + k)->randomizeEnabled = false;
+            getParamQuantity(SLOT_1_PARAM + k)->resetEnabled     = false;
+            slot_dest[k].store(-1);
+        }
         Rebuild({}, {}, APP->engine->getSampleRate());
+        DefaultSlots();
+    }
+
+    int  DefaultSlot(int k) const { return host.FindParam(kSlotDefaults[k]); }
+    void DefaultSlots()
+    {
+        for(int k = 0; k < kNumSlots; ++k)
+            slot_dest[k].store(DefaultSlot(k));
     }
 
     // New algorithm instance (other Trail length, sample rate, patch load).
@@ -143,6 +192,7 @@ struct Perseids : Module
         Module::onReset(e);
         std::lock_guard<std::mutex> l(host_mutex);
         host.ResetParams();
+        DefaultSlots();
     }
 
     int Steps(int k, float dt)
@@ -219,6 +269,14 @@ struct Perseids : Module
             Bit(HOLD_PARAM, kNT_button4);
             c.menu = params[MENU_PARAM].getValue() > 0.5f;
             host.Ui(c);
+            for(int k = 0; k < kNumSlots; ++k)
+            {
+                Param&      knob = params[SLOT_1_PARAM + k];
+                const float x    = knob.getValue();
+                const float now  = nt_host::Link(host, slot_link[k], slot_dest[k].load(), x);
+                if(now != x)
+                    knob.setValue(now);
+            }
         }
         draw_phase += args.sampleTime * kDrawHz;
         if(draw_phase >= 1.f)
@@ -240,6 +298,14 @@ struct Perseids : Module
         for(const auto& nv : host.Values())
             json_object_set_new(vals, nv.first.c_str(), json_integer(nv.second));
         json_object_set_new(root, "values", vals);
+        json_object_set_new(root, "large", json_boolean(large));
+        json_t* knobs = json_array(); // targets by name, "" = nothing
+        for(int k = 0; k < kNumSlots; ++k)
+        {
+            const int p = slot_dest[k].load();
+            json_array_append_new(knobs, json_string(p >= 0 ? host.ParamName(p) : ""));
+        }
+        json_object_set_new(root, "knobs", knobs);
         return root;
     }
 
@@ -257,6 +323,19 @@ struct Perseids : Module
             json_object_foreach(vals, key, v) values.emplace_back(key, static_cast<int>(json_integer_value(v)));
         }
         Rebuild(specs, values, sample_rate > 0.f ? sample_rate : APP->engine->getSampleRate());
+        // Factory presets carry neither: panel and targets stay as they are.
+        if(json_t* l = json_object_get(root, "large"))
+            large = json_boolean_value(l);
+        if(json_t* knobs = json_object_get(root, "knobs"))
+            for(int k = 0; k < kNumSlots; ++k)
+            {
+                const char* name = json_string_value(json_array_get(knobs, k));
+                const int   p    = name ? host.FindParam(name) : DefaultSlot(k);
+                slot_dest[k].store(host.Assignable(p) ? p : -1);
+            }
+        // The knobs take the loaded values instead of overwriting them.
+        for(nt_host::KnobLink& l : slot_link)
+            l = nt_host::KnobLink();
     }
 };
 
@@ -347,15 +426,86 @@ struct EndlessKnob : RoundLargeBlackKnob
     }
 };
 
+struct SlotKnob : RoundSmallBlackKnob
+{
+    int slot = 0;
+
+    void appendContextMenu(Menu* menu) override
+    {
+        Perseids* m = static_cast<Perseids*>(module);
+        if(!m)
+            return;
+        const int k = slot;
+        menu->addChild(new MenuSeparator);
+        menu->addChild(createMenuLabel("Assign this knob to"));
+        menu->addChild(createCheckMenuItem("Nothing", "", [=]() { return m->slot_dest[k].load() < 0; },
+                                           [=]() { m->slot_dest[k].store(-1); }));
+        for(int page = 0; page < m->host.PageCount(); ++page)
+        {
+            const std::string title = m->host.PageName(page);
+            if(title == "Mod overview") // mirrors the slot pages
+                continue;
+            std::vector<int> items;
+            bool             current = false;
+            for(int i = 0; i < m->host.PageItems(page); ++i)
+            {
+                const int p = m->host.PageItem(page, i);
+                if(!m->host.Assignable(p))
+                    continue;
+                items.push_back(p);
+                current = current || m->slot_dest[k].load() == p;
+            }
+            if(items.empty())
+                continue;
+            menu->addChild(createSubmenuItem(title, current ? CHECKMARK_STRING : "", [=](Menu* sub) {
+                for(int p : items)
+                    sub->addChild(createCheckMenuItem(m->host.ParamName(p), "",
+                                                      [=]() { return m->slot_dest[k].load() == p; },
+                                                      [=]() { m->slot_dest[k].store(p); }));
+            }));
+        }
+        menu->addChild(createMenuItem("Default", kSlotDefaults[k], [=]() { m->slot_dest[k].store(m->DefaultSlot(k)); }));
+    }
+};
+
+// Names of the targets below the assignable knobs, in the panel's font.
+struct SlotLabels : Widget
+{
+    Perseids* module = nullptr;
+
+    void draw(const DrawArgs& args) override
+    {
+        std::shared_ptr<window::Font> f
+            = APP->window->loadFont(asset::plugin(pluginInstance, "res/fonts/DejaVuSansCondensed-Bold.ttf"));
+        if(!f)
+            return;
+        nvgFontFaceId(args.vg, f->handle);
+        nvgFontSize(args.vg, mm2px(panel_layout::kLabelCapMm / 0.729f)); // cap height → font size
+        nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_BASELINE);
+        nvgFillColor(args.vg, nvgRGB(0x8f, 0xb8, 0xff));
+        for(int k = 0; k < kNumSlots; ++k)
+        {
+            const int         p = module ? module->slot_dest[k].load() : 0;
+            const std::string t = !module ? kSlotDefaults[k] : (p >= 0 ? module->host.ParamName(p) : "–");
+            const Vec         c = panel_layout::Slot(k);
+            nvgText(args.vg, c.x, c.y + panel_layout::SlotLabelDy(), string::uppercase(t).c_str(), nullptr);
+        }
+    }
+};
+
 struct PerseidsWidget : ModuleWidget
 {
+    std::vector<Widget*> large_only;
+    Widget*              screw_r     = nullptr;
+    bool                 shown_large = false;
+
     PerseidsWidget(Perseids* module)
     {
         using namespace panel_layout;
         setModule(module);
         setPanel(createPanel(asset::plugin(pluginInstance, "res/Perseids.svg")));
         for(int k = 0; k < kNumScrews; ++k)
-            addChild(createWidgetCentered<ScrewBlack>(Screw(k)));
+            addChild(screw_r = createWidgetCentered<ScrewBlack>(Screw(k)));
 
         NtDisplay* d = createWidget<NtDisplay>(DisplayPos());
         d->box.size  = DisplaySize();
@@ -381,6 +531,42 @@ struct PerseidsWidget : ModuleWidget
             addInput(createInputCentered<PJ301MPort>(InputPos(k), module, k));
         for(int k = 0; k < Perseids::OUTPUTS_LEN; ++k)
             addOutput(createOutputCentered<PJ301MPort>(OutputPos(k), module, k));
+
+        for(int k = 0; k < kNumSlots; ++k)
+        {
+            SlotKnob* s = createParamCentered<SlotKnob>(Slot(k), module, Perseids::SLOT_1_PARAM + k);
+            s->slot     = k;
+            addParam(s);
+            large_only.push_back(s);
+        }
+        SlotLabels* labels = new SlotLabels;
+        labels->module     = module;
+        labels->box.size   = Vec(kHpLarge * RACK_GRID_WIDTH, RACK_GRID_HEIGHT);
+        addChild(labels);
+        large_only.push_back(labels);
+        Layout(module && module->large);
+    }
+
+    void Layout(bool large)
+    {
+        shown_large      = large;
+        const float before = box.size.x;
+        setPanel(createPanel(asset::plugin(pluginInstance, large ? "res/Perseids-Large.svg" : "res/Perseids.svg")));
+        for(Widget* w : large_only)
+            w->visible = large;
+        // The right screw keeps its distance from the right edge.
+        const float shift = large ? (panel_layout::kHpLarge - panel_layout::kHp) * RACK_GRID_WIDTH : 0.f;
+        screw_r->box.pos  = panel_layout::Screw(1).plus(Vec(shift, 0.f)).minus(screw_r->box.size.div(2.f));
+        if(large && box.size.x > before && parent && APP->scene && APP->scene->rack)
+            APP->scene->rack->setModulePosForce(this, box.pos); // neighbours move aside
+    }
+
+    void step() override
+    {
+        Perseids* m = getModule<Perseids>();
+        if(m && m->large != shown_large)
+            Layout(m->large);
+        ModuleWidget::step();
     }
 
     void appendContextMenu(Menu* menu) override
@@ -389,6 +575,9 @@ struct PerseidsWidget : ModuleWidget
         if(!m)
             return;
         menu->addChild(new MenuSeparator);
+        menu->addChild(createIndexSubmenuItem("Panel", {"Performance (22 HP)", "Large (22 + 12 HP): 12 assignable knobs"},
+                                              [=]() { return m->large ? 1 : 0; }, [=](size_t i) { m->large = i == 1; }));
+        menu->addChild(createMenuItem("Assignable knobs: factory targets", "", [=]() { m->DefaultSlots(); }));
         menu->addChild(createMenuLabel("Trail length (rebuilds; recorded Trails are cleared)"));
         for(int s : {5, 10, 15, 20, 30})
             menu->addChild(createCheckMenuItem(
