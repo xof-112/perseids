@@ -68,9 +68,11 @@ build/arm/%.c.o: %.c
 # One relocatable object, as the NT expects. Every undefined symbol must be
 # either an NT_* function declared in api.h or listed in hw_symbols.txt
 # (symbols that official examples / airwindows ports already use on the NT).
-plugins/perseids.o: $(ARM_OBJ) hw_symbols.txt
+plugins/perseids.o: $(ARM_OBJ) hw_symbols.txt hot_code.txt place_dram.py
 	@mkdir -p $(@D)
-	arm-none-eabi-ld -r -o $@ $(ARM_OBJ)
+	@rm -rf build/placed && mkdir -p build/placed && cp $(ARM_OBJ) build/placed/
+	python3 place_dram.py hot_code.txt build/placed/*.o
+	arm-none-eabi-ld -r -o $@ build/placed/*.o
 	@$(MAKE) --no-print-directory check-syms || (rm -f $@; false)
 
 check-syms:

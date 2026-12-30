@@ -1,0 +1,31 @@
+# Code that runs per sample or per audio block: stays in fast memory.
+# Parameter reading, recording start/stop, FFT analysis (about 95 times a
+# second), display and set-up run from DRAM.
+_14stepEP13_NT
+nt_tanhf
+13SpectraEngine7Process
+13SpectraEngine9PushInput
+13SpectraEngine7FastSin
+13SpectraEngine14ConsumeTargets
+13SpectraEngine13AnalysisSlice
+13SpectraEngine8BeginHop
+11SwarmEngine7Process
+11SwarmEngine10SpawnGrain
+11SwarmEngine10ReadInterp
+11SwarmEngine10PitchRatio
+11SwarmEngine11WindowSlice
+15ResonatorEngine7Process
+15ResonatorEngine13SetRootOffset
+15ResonatorEngine12UpdateTuning
+13CaptureEngine7Process
+13CaptureEngine11FilterInput
+13CaptureEngine15ComputeTrailPan
+13CaptureEngine6PanLfo
+13CaptureEngine14AdvanceSpatial
+13CaptureEngine16LoopXfadeSamples
+13CaptureEngine19ApplyGlobalPlayFade
+13CaptureEngine14RecordSlotBusy
+13CaptureEngine19SanitizeRecordHeads
+13CaptureEngine11ActiveCount
+13CaptureEngine13CrossfadeGain
+3Svf
