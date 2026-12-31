@@ -851,6 +851,109 @@ int main(int argc, char** argv)
             CHECK(n1 > 2.f * n0 && t1 - t0 < 0.05f * n1, "Breath: noise %.1f → %.1f, steady tone %.2f → %.2f", n0, n1, t0, t1);
         }
 
+        // Breath must stay shut on chords with vibrato (it once made a drum
+        // roll at the vibrato rate), whatever the analysis mode.
+        {
+            Signal      pad;
+            const float a[5] = {82.41f, 110.f, 164.81f, 261.63f, 493.88f};
+            const float b[5] = {87.31f, 103.83f, 174.61f, 261.63f, 392.f};
+            pad.l.assign(48000 * 18, 0.f);
+            for(int k = 0; k < 3; ++k)
+                for(int n = 0; n < 5; ++n)
+                    VowelPad(pad.l, 48000 * 6 * k + n * 2000, (k & 1 ? b : a)[n], 1.2f, 5.8f);
+            pad.r = pad.l;
+            for(int per : {0, 1})
+            {
+                Signal o[2];
+                for(int on : {0, 1})
+                {
+                    Inst I = Make(10, g_params);
+                    g_alg  = I.a;
+                    SetP(I, kParamCount, 3);
+                    SetP(I, kParamBuffer, 40);
+                    SetP(I, kParamHold, 8);
+                    SetP(I, kParamContRec, 1);
+                    SetP(I, kParamBlend, 0);
+                    SetP(I, kParamLevelMatch, 0);
+                    SetP(I, kParamSpectraMode, 1);
+                    SetP(I, kParamAnalysis, per);
+                    SetP(I, kParamBreath, on * 100);
+                    o[on] = Run(I, pad, 24);
+                }
+                // Compared in the treble (second difference), where only noise
+                // would add anything; the partials' phases differ anyway.
+                auto Treble = [](const std::vector<float>& x) {
+                    std::vector<float> d(x.size(), 0.f);
+                    for(size_t i = 2; i < x.size(); ++i)
+                        d[i] = x[i] - 2.f * x[i - 1] + x[i - 2];
+                    return d;
+                };
+                const std::vector<float> t0 = Treble(o[0].l), t1 = Treble(o[1].l);
+                float                    w0 = 0.f, w1 = 0.f;
+                for(size_t i = 48000; i + 4800 <= t0.size(); i += 4800)
+                {
+                    w0 = std::max(w0, Rms(t0, i, i + 4800));
+                    w1 = std::max(w1, Rms(t1, i, i + 4800));
+                }
+                CHECK(w1 < 1.15f * w0, "Breath silent on vibrato chords (%s): treble %.4f, without %.4f",
+                      per ? "per Trail" : "mix", w1, w0);
+            }
+            // … and open when there is breath over a held voice.
+            Rng    rng;
+            Signal air;
+            air.l.assign(48000 * 8, 0.f);
+            VowelPad(air.l, 0, 110.f, 3.f, 7.8f);
+            for(int k = 0; k < 7; ++k)
+                Breath(air.l, 48000 * k, 3.f, 1.4f, rng);
+            air.r.assign(air.l.size(), 0.f);
+            Signal off = Play(air, 2.f, {{kParamLevelMatch, 0}}, 0), on = Play(air, 2.f, {{kParamLevelMatch, 0}, {kParamBreath, 50}}, 0);
+            float e[2] = {};
+            for(float f = 4000.f; f < 9000.f; f += 61.f)
+            {
+                const float a0 = Goertzel(off.l, at, len, f), a1 = Goertzel(on.l, at, len, f);
+                e[0] += a0 * a0;
+                e[1] += a1 * a1;
+            }
+            CHECK(e[1] > 10.f * e[0], "Breath opens for breath over a voice (treble x%.0f)", std::sqrt(e[1] / (e[0] + 1e-9f)));
+        }
+
+        // Breath: silent on low strings, open for dark noise without treble.
+        {
+            Rng    rng;
+            Signal low, dark;
+            low.l.assign(48000 * 9, 0.f);
+            for(int k = 0; k < 12; ++k)
+                Pluck(low.l, k * 34000, 55.f * (1 + k % 3 * 0.5f), 4.f, 1.4f, rng);
+            low.r.assign(low.l.size(), 0.f);
+            dark.l.assign(48000 * 9, 0.f);
+            float z[6] = {};
+            for(auto& x : dark.l)
+            {
+                x = rng.Next() * 12.f;
+                for(float& q : z)
+                {
+                    q += 0.17f * (x - q);
+                    x = q;
+                }
+            }
+            dark.r.assign(dark.l.size(), 0.f);
+            auto Band = [&](const Signal& in, int breath, float lo, float hi) {
+                Signal o = Play(in, 3.f, {{kParamLevelMatch, 0}, {kParamPartials, 8}, {kParamBreath, breath}}, 0);
+                float  e = 0.f;
+                for(float f = lo; f < hi; f *= 1.01f)
+                {
+                    const float g = Goertzel(o.l, at, 2 * len, f);
+                    e += g * g;
+                }
+                return std::sqrt(e);
+            };
+            const float s0 = Band(low, 0, 3500.f, 9000.f), s1 = Band(low, 60, 3500.f, 9000.f);
+            const float d0 = Band(dark, 0, 450.f, 1500.f), d1 = Band(dark, 60, 450.f, 1500.f);
+            const float ref = Band(low, 0, 50.f, 500.f);
+            CHECK(s1 - s0 < 0.01f * ref, "Breath silent on low strings: treble %.2f → %.2f (tone %.0f)", s0, s1, ref);
+            CHECK(d1 > 2.f * d0, "Breath opens for dark noise: %.0f → %.0f", d0, d1);
+        }
+
         // Bass detail: three low tones a semitone or two apart.
         {
             const float hz[3] = {98.f, 110.f, 123.47f};

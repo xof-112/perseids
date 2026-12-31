@@ -125,6 +125,10 @@ void SpectraEngine::Init(float sample_rate, const Buffers& buffers)
     bass_phase_        = 0;
     bass_valid_        = false;
     breath_rng_        = 0x2545F491u;
+    breath_verdict_ = breath_power_ = breath_aperiodic_ = 0.f;
+    std::memset(breath_ac_, 0, sizeof(breath_ac_));
+    std::memset(breath_level_, 0, sizeof(breath_level_));
+    std::memset(breath_ratio_, 0, sizeof(breath_ratio_));
     if(buf_.bass_ring)
         std::memset(buf_.bass_ring, 0, kBassRing * sizeof(float));
     if(buf_.bass_smooth)
@@ -153,11 +157,12 @@ void SpectraEngine::Init(float sample_rate, const Buffers& buffers)
         breath_edge_[b] = static_cast<size_t>(f * 0.8123f / bin_hz_);
         breath_edge_[b + 1] = static_cast<size_t>(f * 1.2311f / bin_hz_);
         // Quietest-quarter magnitude → gain for uniform noise (variance 1/3)
-        // so that the band carries the measured noise power (0.8: the
-        // targets rise faster than they fall).
-        breath_norm_[b] = 0.8f * std::sqrt(3.f * 0.42f / 0.6545f
+        // so that the band carries the measured noise power (1.15: the
+        // lowest of three hops reads low).
+        breath_norm_[b] = 1.15f * std::sqrt(3.f * 0.42f / 0.6545f
                                     / (0.2877f * 0.375f * static_cast<float>(kFftSize)));
         breath_target_[b] = breath_gain_[b] = 0.f;
+        breath_quiet_[b] = breath_mean_[b] = breath_hist_[0][b] = breath_hist_[1][b] = 0.f;
     }
 
 
@@ -1215,9 +1220,11 @@ void SpectraEngine::RunBassMags()
 void SpectraEngine::RunBreath()
 {
     // Noise floor per band: the quietest quarter of the bins. Partials only
-    // fill a few bins each, so they do not count; an attack or breath lifts
+    // fill a few bins each, so they do not count; breath or bow noise lifts
     // all of them. fft_time_ is free between two transforms.
     const float amount = 2.f * Clampf(params_.breath, 0.f, 1.f);
+    float* const level = breath_level_;
+    float* const flat  = breath_ratio_;
     for(size_t b = 0; b < kBreathBands; ++b)
     {
         const size_t lo = breath_edge_[b];
@@ -1230,13 +1237,92 @@ void SpectraEngine::RunBreath()
         }
         std::nth_element(fft_time_, fft_time_ + n / 4, fft_time_ + n);
         const float quiet = fft_time_[n / 4];
-        // In noise the quarter sits at 0.6 of the mean. Densely packed
-        // partials (chords) leave deeper valleys: count them out steeply.
-        float flat = quiet * static_cast<float>(n) / (0.6f * sum);
-        flat       = flat < 1.f ? flat * flat : 1.f;
-        const float g = quiet * flat * flat * breath_norm_[b] * amount;
-        float&      t = breath_target_[b];
-        t             = g > t ? g : t + 0.4f * (g - t);
+        level[b]          = quiet * breath_norm_[b] * amount;
+        // In noise the quarter sits at 0.6 of the mean (flat = 1); between
+        // partials the valleys are deeper. Judged over ~0.15 s and not per
+        // hop, because vibrato looks like noise for a moment in every swing
+        // (that was a drum roll at 5 Hz). Both sides are averaged before
+        // dividing, so the near-silence of a gap does not count.
+        breath_quiet_[b] += 0.16f * (quiet - breath_quiet_[b]);
+        breath_mean_[b] += 0.16f * (sum / static_cast<float>(n) - breath_mean_[b]);
+        flat[b] = breath_quiet_[b] / (0.6f * breath_mean_[b] + 1e-9f);
+    }
+    // The verdict needs bands with enough bins, so the upper four must agree
+    // before any band opens. Chords stay near 0.65 there, several Trails at
+    // once below 0.79, with real breath added at 0.9. Rather silent than
+    // wrong; with Analysis = Per Trail every Trail is judged by itself.
+    // Dark noise (wind, a muffled breath) has nothing up there: then the
+    // highest bands that do carry signal decide, without the one that the
+    // noise ends in. The lowest band (9 bins) never decides alone.
+    float top = 0.f;
+    for(size_t b = 0; b < kBreathBands; ++b)
+        if(breath_mean_[b] > top)
+            top = breath_mean_[b];
+    size_t last = kBreathBands - 1;
+    while(last > 0 && breath_mean_[last] < 0.01f * top)
+        --last;
+    if(last < kBreathBands - 1 && last > 0)
+        --last;
+    float all   = 0.f;
+    int   votes = 0;
+    for(size_t b = last; b > 0 && votes < 4; --b, ++votes)
+        all += flat[b];
+    all = votes > 0 ? all / static_cast<float>(votes) : 0.f;
+    breath_verdict_ = all;
+
+    // Power of the deciding bands as a spectrum: its inverse transform is
+    // the autocorrelation (next slice).
+    const size_t from = breath_edge_[last > 4 ? last - 3 : 1];
+    const size_t to   = breath_edge_[last + 1] < kBinCount ? breath_edge_[last + 1] : kBinCount;
+    std::memset(fft_freq_, 0, sizeof(fft_freq_));
+    for(size_t i = from; i < to; ++i)
+        fft_freq_[2 * i] = buf_.mags[i] * buf_.mags[i];
+}
+
+void SpectraEngine::RunBreathGate()
+{
+    // Strings around 55 Hz: their overtones are too close for this FFT and
+    // look like noise, but they repeat and noise does not.
+    breath_power_ += 0.16f * (fft_time_[0] - breath_power_);
+    float peak = 0.f;
+    for(size_t seg = 0; seg < kAcLen; seg += 16)
+    {
+        float top = 0.f;
+        for(size_t i = seg; i < seg + 16; ++i)
+        {
+            breath_ac_[i] += 0.16f * (fft_time_[kAcFrom + i] - breath_ac_[i]);
+            if(breath_ac_[i] > top)
+                top = breath_ac_[i];
+        }
+        // The Hann window's own autocorrelation, to compare long lags fairly.
+        const float x = static_cast<float>(kAcFrom + seg + 8) / static_cast<float>(kFftSize);
+        float h = (1.f - x) * (2.f + std::cos(kTwoPi * x)) * (1.f / 3.f)
+                  + std::sin(kTwoPi * x) * (1.f / kTwoPi);
+        if(h < 0.12f)
+            h = 0.12f;
+        if(top > peak * h)
+            peak = top / h;
+    }
+    const float repeats = peak / (breath_power_ + 1e-12f);
+    const float ap      = Clampf((0.50f - repeats) * (1.f / 0.15f), 0.f, 1.f);
+    breath_aperiodic_ += (ap < breath_aperiodic_ ? 0.6f : 0.1f) * (ap - breath_aperiodic_);
+
+    const float* const level = breath_level_;
+    const float* const flat  = breath_ratio_;
+    const float        all   = breath_verdict_;
+    for(size_t b = 0; b < kBreathBands; ++b)
+    {
+        const float own  = b == 0 && flat[1] < flat[0] ? flat[1] : flat[b];
+        const float open = Clampf(((own < all ? own : all) - 0.80f) * (1.f / 0.10f), 0.f, 1.f);
+        // The lowest of three hops: a short burst is an attack or a slide.
+        float g = level[b];
+        for(int k = 0; k < 2; ++k)
+            if(breath_hist_[k][b] < g)
+                g = breath_hist_[k][b];
+        breath_hist_[1][b] = breath_hist_[0][b];
+        breath_hist_[0][b] = level[b];
+        g *= open * open * (3.f - 2.f * open) * breath_aperiodic_;
+        breath_target_[b] += 0.25f * (g - breath_target_[b]);
     }
 }
 
@@ -1257,7 +1343,11 @@ void SpectraEngine::ProcessAnalysis()
     RunFft();
     RunMags();
     if(params_.rich && params_.breath > 0.f)
+    {
         RunBreath();
+        arm_rfft_fast_f32(&rfft_, fft_freq_, fft_time_, 1);
+        RunBreathGate();
+    }
     ApplyUmbraAuroraRange(buf_.mags, 1, kBinCount, bin_hz_);
     RunSmooth();
     bass_valid_ = false;
@@ -1293,6 +1383,14 @@ void SpectraEngine::AnalysisSlice()
             break;
         case Stage::Breath:
             RunBreath();
+            stage_ = Stage::BreathFft;
+            break;
+        case Stage::BreathFft:
+            arm_rfft_fast_f32(&rfft_, fft_freq_, fft_time_, 1);
+            stage_ = Stage::BreathGate;
+            break;
+        case Stage::BreathGate:
+            RunBreathGate();
             stage_ = Stage::Shape;
             break;
         case Stage::Shape:
@@ -1562,7 +1660,7 @@ void SpectraEngine::AddBreath(float* out_l, float* out_r, size_t size)
     const float norm = 1.f / std::sqrt(1.f + w * w);
     const float cl   = std::sqrt(1.f - 0.9f * center_smooth_ * width_smooth_);
     const float cr   = std::sqrt(1.f + 0.9f * center_smooth_ * width_smooth_);
-    float       k    = static_cast<float>(size) * sample_rate_inv_ * 200.f; // 5 ms
+    float       k    = static_cast<float>(size) * sample_rate_inv_ * 40.f; // 25 ms
     if(k > 1.f)
         k = 1.f;
     float step[kBreathBands];

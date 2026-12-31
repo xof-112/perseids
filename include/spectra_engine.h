@@ -73,7 +73,7 @@ class SpectraEngine
     // Audio-thread variant of ProcessAnalysis: advances one analysis hop by
     // one slice (window, FFT, magnitudes, 4 × Umbra/Aurora, smoothing, peak
     // pick). Nine calls complete a hop; a hop arrives every kHopSize samples.
-    // Breath adds one slice, bass detail three.
+    // Breath and bass detail add three slices each.
     void AnalysisSlice();
     bool AnalysisIdle() const { return stage_ == Stage::Idle; }
 
@@ -93,6 +93,8 @@ class SpectraEngine
         Fft,
         Mags,
         Breath,
+        BreathFft,
+        BreathGate,
         Shape,
         Smooth,
         BassWindow,
@@ -109,6 +111,7 @@ class SpectraEngine
     void  RunSmooth();
     void  RunPick();
     void  RunBreath();
+    void  RunBreathGate();
     void  RunBassWindow();
     void  RunBassMags();
     bool  BassOn() const { return params_.rich && params_.bass && buf_.bass_ring && buf_.bass_smooth; }
@@ -232,7 +235,20 @@ class SpectraEngine
     size_t   breath_edge_[kBreathBands + 1];
     float    breath_norm_[kBreathBands];
     float    breath_target_[kBreathBands];
+    float    breath_quiet_[kBreathBands];   // quietest quarter and mean over
+    float    breath_mean_[kBreathBands];    // ~0.15 s: how noise-like
+    float    breath_hist_[2][kBreathBands]; // levels of the last two hops
     float    breath_gain_[kBreathBands];
+    float    breath_level_[kBreathBands];   // this hop, before the gate
+    float    breath_ratio_[kBreathBands];   // 1 = noise-like
+    float    breath_verdict_;               // same, over the deciding bands
+    // Does the signal repeat? Smoothed autocorrelation of the deciding
+    // bands, 5 … 21 ms (pitches of 48–200 Hz).
+    static constexpr size_t kAcFrom = 232;
+    static constexpr size_t kAcLen  = 768;
+    float    breath_ac_[kAcLen];
+    float    breath_power_;
+    float    breath_aperiodic_; // 1 = does not repeat
     uint32_t breath_rng_;
     float               slew_amp_;
     float               slew_freq_;

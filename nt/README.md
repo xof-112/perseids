@@ -184,6 +184,7 @@ Die Version steht im Display neben „PERSEIDS“ und in der Algorithmus-Beschre
 | 0.33 | *Spectra mode* **Rich** neben **Classic** (ab Werk Classic, bitgleich zu v0.32) und *Spectra width*; Swarm spielt jetzt alle Trails (vorher fast nur den ersten hörbaren). Level match bei der Pad-Prüfung +1,6 statt +1,2 dB, Prüfgrenze deshalb 2 statt 1,5 dB |
 | 0.34 | Neue Optionen, ab Werk alle neutral (bitgleich zu v0.33): Spectra (nur Rich) *Ensemble mode*, *Spectra waves*, *Breath*, *Bass detail*, *Analysis*; Swarm *Grain length*, *Grain jitter*, *Grain reading*, *Density*; Engines *CPU limit*. Vier neue Mod-Ziele am Ende der Liste (Spectra width, Breath, Grain length, Grain jitter). DRAM bei 10 s: 5,2 statt 4,9 MB |
 | 0.35 | Rich ohne blechernes Nachklingen: Höhen klingen so schnell ab wie im Original, Rauschspitzen über 600 Hz werden nicht mehr als Teiltöne gehalten, hohe Teiltöne wandern nicht mehr und setzen früher ein; Chorus ohne tiefe Schwebungslöcher. Classic und Swarm unverändert |
+| 0.36 | *Breath* ohne Trommelwirbel: öffnet nur bei anhaltendem Rauschen, das sich nicht periodisch wiederholt, nicht mehr im Takt eines Vibratos, beim Akkordwechsel oder bei tiefen Saiten. Auch dunkles Rauschen ohne Höhen zählt. Alles andere unverändert |
 
 ## Spectra: Classic und Rich
 
@@ -200,7 +201,7 @@ In der Firmware bleibt `SpectraParamValues::rich` auf `false`, Spectra klingt do
 
 - **Ensemble mode** *Detune* / *Chorus*: zwei Oszillatoren je Teilton, links und rechts, mit langsamer Schwebung; Stärke über *Ensemble*, Breite über *Spectra width*.
 - **Spectra waves** *Raw* / *Clean*: Saw (PolyBLEP) und Fold (Integral-Verfahren) mit deutlich weniger Aliasing.
-- **Breath** 0–100 %: gefiltertes Rauschen in acht Bändern (400 Hz bis 11 kHz), das dem Rauschboden zwischen den Teiltönen folgt: Atem, Anschläge, Bogengeräusch. 50 % = gemessener Pegel.
+- **Breath** 0–100 %: gefiltertes Rauschen in acht Bändern (400 Hz bis 11 kHz) für Atem, Wind und Bogengeräusch. 50 % = gemessener Pegel. Betrifft nur den Rauschanteil, Töne (auch tiefe) laufen unabhängig davon über die Teiltöne. Öffnet nur bei anhaltendem Rauschen; Anschläge, leiser Atem unter lauten Tönen und sehr dumpfes Rauschen (nur unter rund 1 kHz) bleiben ganz oder teilweise außen vor. Mit *Analysis* = *Per Trail* urteilt es je Trail und damit sicherer.
 - **Bass detail** Off / On: unter 500 Hz eine zweite Analyse mit 5,9 statt 23,4 Hz Auflösung. Trennt enge tiefe Akkorde, reagiert dafür träger (171-ms-Fenster).
 - **Analysis** *Trail mix* / *Per Trail*: jeder Trail hat seine eigene Analyse, eigene Teiltöne und einen festen Platz im Stereobild (Trail 1 Mitte, 2 links, 3 rechts, 4 halb links, 5 halb rechts). Zusammen höchstens 64 Teiltöne, geteilt durch *Count*.
 
@@ -216,7 +217,7 @@ In der Firmware bleibt `SpectraParamValues::rich` auf `false`, Spectra klingt do
 ## Stand
 
 - Nativ getestet (über 110 Prüfungen je Fassung, NT- und nt_emu-Fassung), DLL unter Wine mit einem nt_emu-artigen Host geladen und gespielt.
-- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.32 bis v0.35 dort noch nicht gemessen.
+- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.32 bis v0.36 dort noch nicht gemessen.
 - Firmware: Umbau der Engines bitgleich (Golden-Test vor/nach, 40 s Audio), Firmware-Link mit libDaisy geprüft.
 
 ## Offene Fragen
