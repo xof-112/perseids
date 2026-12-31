@@ -127,7 +127,7 @@ class SpectraEngine
     // One oscillator with band-limited waves; amp/freq slew inside.
     struct Voice
     {
-        float amp, amp1, freq, freq1, ratio, level, gl, gr;
+        float amp, amp1, freq, freq1, sa, ratio, level, gl, gr;
     };
     void  RenderClean(float& phase, float& fold_x, Voice v, float* out_l, float* out_r, size_t size);
     void  AddBreath(float* out_l, float* out_r, size_t size);

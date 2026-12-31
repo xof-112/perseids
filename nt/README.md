@@ -183,12 +183,13 @@ Die Version steht im Display neben „PERSEIDS“ und in der Algorithmus-Beschre
 | 0.32 | Clock-Seite nach dem Handbuch neu geschrieben, zusammen mit 0.31. Neue Parameter am Ende der Liste; *Mod sync* zählt weiter Clock-Pulse, Klang bitgleich. VCV-Modul 2.0.32: großes Panel mit 12 zuweisbaren Reglern und acht Werkspresets wiederhergestellt |
 | 0.33 | *Spectra mode* **Rich** neben **Classic** (ab Werk Classic, bitgleich zu v0.32) und *Spectra width*; Swarm spielt jetzt alle Trails (vorher fast nur den ersten hörbaren). Level match bei der Pad-Prüfung +1,6 statt +1,2 dB, Prüfgrenze deshalb 2 statt 1,5 dB |
 | 0.34 | Neue Optionen, ab Werk alle neutral (bitgleich zu v0.33): Spectra (nur Rich) *Ensemble mode*, *Spectra waves*, *Breath*, *Bass detail*, *Analysis*; Swarm *Grain length*, *Grain jitter*, *Grain reading*, *Density*; Engines *CPU limit*. Vier neue Mod-Ziele am Ende der Liste (Spectra width, Breath, Grain length, Grain jitter). DRAM bei 10 s: 5,2 statt 4,9 MB |
+| 0.35 | Rich ohne blechernes Nachklingen: Höhen klingen so schnell ab wie im Original, Rauschspitzen über 600 Hz werden nicht mehr als Teiltöne gehalten, hohe Teiltöne wandern nicht mehr und setzen früher ein; Chorus ohne tiefe Schwebungslöcher. Classic und Swarm unverändert |
 
 ## Spectra: Classic und Rich
 
 **Classic** ist Spectra wie bis v0.32. **Rich** benutzt dieselbe FFT, aber eine eigene Auswahl und eine eigene Oszillatorbank:
 
-- **Leise Teiltöne:** bleiben bis −34 dB unter dem stärksten (Classic −12 dB) und behalten ihren gemessenen Pegel. Neue Teiltöne müssen über −28 dB liegen und vier Hops (rund 85 ms) bestehen, sehr laute (über −8 dB) klingen sofort. Klingende haben 12 dB Vorsprung; fehlt ihr Peak, klingen sie aus. Ein Platz wird erst neu vergeben, wenn er verklungen ist oder der neue Teilton 12 dB lauter ist. So bleibt Spectra ruhig (ARCHITECTURE 4.1 „must sound still“).
+- **Leise Teiltöne:** bleiben bis −34 dB unter dem stärksten (Classic −12 dB) und behalten ihren gemessenen Pegel. Neue Teiltöne müssen über −28 dB liegen und vier Hops (rund 85 ms) bestehen, über 1,5 kHz zwei; über 600 Hz müssen sie sich klar aus der Umgebung abheben (sonst ist es Rauschen), sehr laute (über −8 dB) klingen sofort. Klingende haben 12 dB Vorsprung; fehlt ihr Peak, klingen sie aus. Ein Platz wird erst neu vergeben, wenn er verklungen ist oder der neue Teilton 12 dB lauter ist. So bleibt Spectra ruhig (ARCHITECTURE 4.1 „must sound still“).
 - **Stimmung:** Peak-Lage aus dem Hann-Fenster berechnet; 110 Hz liegen unter 1 Cent daneben (Classic rund 19).
 - **Sinus:** Klirr 0,01 % statt 4,4 %.
 - **Stereo:** *Spectra width* verteilt die Teiltöne; unter 120 Hz bleibt alles in der Mitte.
@@ -215,7 +216,7 @@ In der Firmware bleibt `SpectraParamValues::rich` auf `false`, Spectra klingt do
 ## Stand
 
 - Nativ getestet (über 110 Prüfungen je Fassung, NT- und nt_emu-Fassung), DLL unter Wine mit einem nt_emu-artigen Host geladen und gespielt.
-- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.32 bis v0.34 dort noch nicht gemessen.
+- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.32 bis v0.35 dort noch nicht gemessen.
 - Firmware: Umbau der Engines bitgleich (Golden-Test vor/nach, 40 s Audio), Firmware-Link mit libDaisy geprüft.
 
 ## Offene Fragen
@@ -224,3 +225,4 @@ In der Firmware bleibt `SpectraParamValues::rich` auf `false`, Spectra klingt do
 - **Taste 4:** Hold INF (jetzt, wirkt sofort auf alle laufenden Trails) oder „alles festhalten“ wie Imprint in der Firmware (alle aktiven Trails locken)?
 - **Shift-Taste am NT (vorgemerkt):** am Gerät selbst die Poti-Ziele über eine Art Shift-Taste umschalten (gedrückt halten = zweite Belegung von Poti L/C/R) statt per Poti-Druck. Welche Taste, und ob halten oder umschalten, klärt sich am Gerät.
 - **CPU-Budget** des Governors (Hälfte des NT) ist geschätzt, am Gerät nachmessen.
+- **Vorgemerkt: CPU-Presets.** Globale Voreinstellungen je Engine (Spectra, Swarm), gestaffelt danach, wie CPU-lastig sie sind.

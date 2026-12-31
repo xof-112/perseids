@@ -812,6 +812,8 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
     constexpr int    kBirthHops = 4;
     constexpr float  kKeepBonus = 4.f; // +12 dB for partials already sounding
     constexpr float  kLinger    = 0.9f; // per hop, without a peak
+    constexpr float  kToneBirth = 3.5f;
+    constexpr float  kToneKeep  = 1.8f;
     constexpr size_t kMaxPeaks  = 64;
 
     PartialTarget out[kMaxPartials];
@@ -855,13 +857,14 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
         float rank;
         int   slot; // sounding slot it continues, −1 = new
         float bin;  // bin width of the analysis it comes from
+        float tone; // height above the valleys beside it (noise: about 2)
     };
     Peak   peaks[kMaxPeaks];
     size_t npeaks = 0;
 
     const float floor_mag
         = max_mag * kKeepRel > kAbsFloor ? max_mag * kKeepRel : kAbsFloor;
-    auto scan = [&](const float* mags, size_t from, size_t to, float bin_hz) {
+    auto scan = [&](const float* mags, size_t from, size_t to, float bin_hz, size_t bins_end) {
         for(size_t i = from; i < to; ++i)
         {
             const float a = mags[i - 1];
@@ -894,11 +897,21 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
             peaks[at].rank = b;
             peaks[at].slot = -1;
             peaks[at].bin  = bin_hz;
+            float vl = b, vr = b;
+            for(size_t k = 2; k <= 4; ++k)
+            {
+                if(i >= k + 1 && mags[i - k] < vl)
+                    vl = mags[i - k];
+                if(i + k < bins_end && mags[i + k] < vr)
+                    vr = mags[i + k];
+            }
+            const float valley = vl > vr ? vl : vr;
+            peaks[at].tone     = b / (valley + 1e-9f);
         }
     };
     if(bass)
-        scan(buf_.bass_smooth, 5, fine_end + 1, fine_hz);
-    scan(mags, main_beg, max_bin, bin_hz_);
+        scan(buf_.bass_smooth, 5, fine_end + 1, fine_hz, kBassBins);
+    scan(mags, main_beg, max_bin, bin_hz_, bins);
 
     // 1) Continuity: every sounding slot claims its nearest peak.
     const float pitch      = PitchRatio();
@@ -917,8 +930,14 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
             if(peaks[p].slot >= 0)
                 continue;
             const float d   = std::fabs(peaks[p].freq * pitch - pref);
-            const float tol = 0.75f * peaks[p].bin > 0.03f * pref ? 0.75f * peaks[p].bin
-                                                                  : 0.03f * pref;
+            // Above 800 Hz a partial may not wander off, and a peak that does
+            // not stand out from its surroundings is noise: both ring like
+            // sheet metal when they are held as sines.
+            const float rel = pref > 800.f ? 0.012f : 0.03f;
+            const float tol = 0.75f * peaks[p].bin > rel * pref ? 0.75f * peaks[p].bin
+                                                                : rel * pref;
+            if(peaks[p].freq > 600.f && peaks[p].tone < kToneKeep)
+                continue;
             if(d < tol && d < best_d)
             {
                 best_d = d;
@@ -981,7 +1000,9 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
     {
         if(held[s])
             continue;
-        out[s].amp = prev_targets_[s].amp * kLinger;
+        // Treble does not linger: it is what decays first in nature.
+        const float f = prev_targets_[s].freq_hz;
+        out[s].amp    = prev_targets_[s].amp * (f > 600.f ? 0.6f : kLinger);
         if(out[s].amp < 1e-4f)
             out[s].amp = 0.f;
     }
@@ -993,6 +1014,8 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
     {
         if(acc[k].slot >= 0 || acc[k].mag < max_mag * kBirthRel)
             continue;
+        if(acc[k].freq > 600.f && acc[k].tone < kToneBirth)
+            continue;
         int hops = 1;
         for(size_t c = 0; c < n_cand_; ++c)
             if(std::fabs(cand_[c].freq - acc[k].freq) < 0.75f * acc[k].bin)
@@ -1000,7 +1023,10 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
                 hops = cand_[c].hops + 1;
                 break;
             }
-        if(hops < kBirthHops && acc[k].mag < max_mag * kStrongRel)
+        // Treble passed the tone test and decays fast: waiting long would only
+        // let it chime in after the attack.
+        const int need = acc[k].freq > 1500.f ? 2 : kBirthHops;
+        if(hops < need && acc[k].mag < max_mag * kStrongRel)
         {
             next[n_next].freq = acc[k].freq;
             next[n_next].hops = hops;
@@ -1153,8 +1179,13 @@ void SpectraEngine::RunSmooth()
     }
     else
     {
-        for(size_t i = 0; i < kBinCount; ++i)
+        // Rich: treble follows faster (its partials decay in a few hops).
+        const size_t split
+            = params_.rich ? static_cast<size_t>(800.f / bin_hz_) : kBinCount;
+        for(size_t i = 0; i < split; ++i)
             smooth[i] += kMagSmooth * (mags[i] - smooth[i]);
+        for(size_t i = split; i < kBinCount; ++i)
+            smooth[i] += 0.5f * (mags[i] - smooth[i]);
     }
 }
 
@@ -1452,7 +1483,7 @@ void SpectraEngine::RenderClean(float& phase,
     const bool  clean    = params_.clean;
     const float saw_amt  = do_saw ? -morph : 0.f;
     const float fold_amt = do_fold ? morph : 0.f;
-    const float sa       = slew_amp_ > 0.f ? slew_amp_ : 0.001f;
+    const float sa       = v.sa;
     const float sf       = slew_freq_ > 0.f ? slew_freq_ : 0.001f;
     const float inc      = v.ratio * sample_rate_inv_;
     float       ph       = phase;
@@ -1579,7 +1610,7 @@ void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
     const bool  do_fold  = morph > 0.02f;
     const float saw_amt  = do_saw ? -morph : 0.f;
     const float fold_amt = do_fold ? morph : 0.f;
-    const float sa       = slew_amp_ > 0.f ? slew_amp_ : 0.001f;
+    const float sa0      = slew_amp_ > 0.f ? slew_amp_ : 0.001f;
     const float sf       = slew_freq_ > 0.f ? slew_freq_ : 0.001f;
 
     const float width_a = static_cast<float>(size) * sample_rate_inv_ * 20.f;
@@ -1593,7 +1624,7 @@ void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
     // Ensemble; both keep the level of one.
     const float ens    = Clampf(params_.ensemble, 0.f, 1.f);
     const bool  chorus = params_.chorus && ens > 0.f;
-    const float second = chorus ? (ens < 0.1f ? ens * 10.f : 1.f) : 0.f;
+    const float second = chorus ? 0.7f * (ens < 0.1f ? ens * 10.f : 1.f) : 0.f; // 0.7: no full beat nulls
     const float pair   = 1.f / std::sqrt(1.f + second * second);
 
     for(size_t n = 0; n < size; ++n)
@@ -1611,6 +1642,11 @@ void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
         float       freq  = osc_freq_[i];
         float       ph    = phase_[i];
         const float freq1 = target_freq_[i];
+        // The amplitude slew (180 ms and up) is right for the bass. Higher
+        // partials follow their decay faster, or every pluck rings on.
+        const float up  = freq < 4500.f ? 1.f + freq * (1.f / 1500.f) : 4.f;
+        const float dn  = freq < 4200.f ? 1.f + freq * (1.f / 600.f) : 8.f;
+        const float sa  = sa0 * (amp1 > amp ? up : dn);
 
         // Bass stays in the middle, the width opens towards 1 kHz.
         const float open = freq > 120.f ? 1.f - 120.f / freq : 0.f;
@@ -1618,7 +1654,7 @@ void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
                                   -0.985f, 0.985f);
         if(chorus || params_.clean)
         {
-            Voice v = {amp, amp1, freq, freq1, 1.f, pair, std::sqrt(1.f - side), std::sqrt(1.f + side)};
+            Voice v = {amp, amp1, freq, freq1, sa, 1.f, pair, std::sqrt(1.f - side), std::sqrt(1.f + side)};
             if(!chorus)
                 RenderClean(phase_[i], fold_x_[0][i], v, out_l, out_r, size);
             else
