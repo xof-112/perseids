@@ -28,7 +28,7 @@ CMSIS_SRC   := $(addprefix $(CMSIS)/Source/, \
                BasicMathFunctions/arm_mult_f32.c ComplexMathFunctions/arm_cmplx_mag_f32.c \
                CommonTables/arm_common_tables.c CommonTables/arm_const_structs.c)
 
-DEFS        := -DPERSEIDS_TRAIL_INT16 -DARM_DSP_CONFIG_TABLES -DARM_FFT_ALLOW_TABLES \
+DEFS        := -DPERSEIDS_TRAIL_INT16 -DPERSEIDS_MAX_GRAINS=48 -DARM_DSP_CONFIG_TABLES -DARM_FFT_ALLOW_TABLES \
                -DARM_TABLE_TWIDDLECOEF_F32_1024 -DARM_TABLE_BITREVIDX_FLT_1024 \
                -DARM_TABLE_TWIDDLECOEF_RFFT_F32_2048
 INCS        := -I$(NT_API_PATH)/include -I$(ROOT)/include -I$(DAISYSP) -I$(DAISYSP)/Utility \

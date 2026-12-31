@@ -168,6 +168,18 @@ enum
     kParamSpectraMode,
     kParamSpectraWidth,
 
+    // v0.34. Neutral by default.
+    kParamEnsembleMode, // Rich: detune or two oscillators, left and right
+    kParamSpectraWaves, // Rich: saw / fold band-limited
+    kParamBreath,       // Rich: noise share
+    kParamBassDetail,   // Rich: second FFT below 500 Hz
+    kParamAnalysis,     // Rich: Trail sum or one engine per Trail
+    kParamGrainLength,
+    kParamGrainJitter,
+    kParamGrainReading,
+    kParamDensity,
+    kParamCpuLimit,
+
     kNumParams,
 };
 
@@ -243,6 +255,8 @@ const uint8_t kModTargets[] = {
     ModParam(9, kModAmount), ModParam(9, kModOffset), ModParam(9, kModRate),
     ModParam(10, kModAmount), ModParam(10, kModOffset), ModParam(10, kModRate),
     ModParam(11, kModAmount), ModParam(11, kModOffset), ModParam(11, kModRate),
+    // Added in v0.34 at the end: patches store the destination by number.
+    kParamSpectraWidth, kParamBreath, kParamGrainLength, kParamGrainJitter,
 };
 const char* const kModTargetNames[] = {
     "None", // first entry: turn the destination fully left to switch a slot off
@@ -269,13 +283,15 @@ const char* const kModTargetNames[] = {
     "Mod 10 amount", "Mod 10 offset", "Mod 10 LFO rate",
     "Mod 11 amount", "Mod 11 offset", "Mod 11 LFO rate",
     "Mod 12 amount", "Mod 12 offset", "Mod 12 LFO rate",
+    "Spectra width", "Breath", "Grain length", "Grain jitter",
     nullptr,
 };
 constexpr int kNumModTargets = static_cast<int>(sizeof(kModTargets));
 // The same names with " ~": shown in the parameter menus while a target is
 // modulated (index = target index, 0 = Off has no marked form).
 const char* const kModTargetMarked[] = {
-    nullptr, "Count ~", "Threshold ~", "Cont. Rec ~", "Overwrite ~", "Capture ~", "Play ~", "Buffer ~", "Hold ~", "Fade in ~", "Fade out ~", "Blend ~", "Pitch Spectra ~", "Pitch Swarm ~", "Output level ~", "Partials ~", "Waveshape ~", "Umbra/Aurora ~", "Ensemble ~", "Size ~", "Spread ~", "Scan ~", "Scatter ~", "Atmosphere ~", "Direction ~", "Level 1 ~", "Level 2 ~", "Level 3 ~", "Level 4 ~", "Level 5 ~", "Lock 1 ~", "Lock 2 ~", "Lock 3 ~", "Lock 4 ~", "Lock 5 ~", "Solo 1 ~", "Solo 2 ~", "Solo 3 ~", "Solo 4 ~", "Solo 5 ~", "Dry/Wet ~", "Reso mix ~", "Reso decay ~", "Reso damping ~", "Reso spread ~", "Reso pitch ~", "Reso quantize ~", "Reso scale ~", "Reso tuning ~", "Mod 1 amount ~", "Mod 1 offset ~", "Mod 1 LFO rate ~", "Mod 2 amount ~", "Mod 2 offset ~", "Mod 2 LFO rate ~", "Mod 3 amount ~", "Mod 3 offset ~", "Mod 3 LFO rate ~", "Mod 4 amount ~", "Mod 4 offset ~", "Mod 4 LFO rate ~", "Mod 5 amount ~", "Mod 5 offset ~", "Mod 5 LFO rate ~", "Mod 6 amount ~", "Mod 6 offset ~", "Mod 6 LFO rate ~", "Mod 7 amount ~", "Mod 7 offset ~", "Mod 7 LFO rate ~", "Mod 8 amount ~", "Mod 8 offset ~", "Mod 8 LFO rate ~", "Mod 9 amount ~", "Mod 9 offset ~", "Mod 9 LFO rate ~", "Mod 10 amount ~", "Mod 10 offset ~", "Mod 10 LFO rate ~", "Mod 11 amount ~", "Mod 11 offset ~", "Mod 11 LFO rate ~", "Mod 12 amount ~", "Mod 12 offset ~", "Mod 12 LFO rate ~"};
+    nullptr, "Count ~", "Threshold ~", "Cont. Rec ~", "Overwrite ~", "Capture ~", "Play ~", "Buffer ~", "Hold ~", "Fade in ~", "Fade out ~", "Blend ~", "Pitch Spectra ~", "Pitch Swarm ~", "Output level ~", "Partials ~", "Waveshape ~", "Umbra/Aurora ~", "Ensemble ~", "Size ~", "Spread ~", "Scan ~", "Scatter ~", "Atmosphere ~", "Direction ~", "Level 1 ~", "Level 2 ~", "Level 3 ~", "Level 4 ~", "Level 5 ~", "Lock 1 ~", "Lock 2 ~", "Lock 3 ~", "Lock 4 ~", "Lock 5 ~", "Solo 1 ~", "Solo 2 ~", "Solo 3 ~", "Solo 4 ~", "Solo 5 ~", "Dry/Wet ~", "Reso mix ~", "Reso decay ~", "Reso damping ~", "Reso spread ~", "Reso pitch ~", "Reso quantize ~", "Reso scale ~", "Reso tuning ~", "Mod 1 amount ~", "Mod 1 offset ~", "Mod 1 LFO rate ~", "Mod 2 amount ~", "Mod 2 offset ~", "Mod 2 LFO rate ~", "Mod 3 amount ~", "Mod 3 offset ~", "Mod 3 LFO rate ~", "Mod 4 amount ~", "Mod 4 offset ~", "Mod 4 LFO rate ~", "Mod 5 amount ~", "Mod 5 offset ~", "Mod 5 LFO rate ~", "Mod 6 amount ~", "Mod 6 offset ~", "Mod 6 LFO rate ~", "Mod 7 amount ~", "Mod 7 offset ~", "Mod 7 LFO rate ~", "Mod 8 amount ~", "Mod 8 offset ~", "Mod 8 LFO rate ~", "Mod 9 amount ~", "Mod 9 offset ~", "Mod 9 LFO rate ~", "Mod 10 amount ~", "Mod 10 offset ~", "Mod 10 LFO rate ~", "Mod 11 amount ~", "Mod 11 offset ~", "Mod 11 LFO rate ~", "Mod 12 amount ~", "Mod 12 offset ~", "Mod 12 LFO rate ~",
+    "Spectra width ~", "Breath ~", "Grain length ~", "Grain jitter ~"};
 static_assert(sizeof(kModTargetMarked) / sizeof(kModTargetMarked[0]) == sizeof(kModTargets),
               "every mod target needs a marked name");
 const char* const kModModes[] = {"Around base", "Override", nullptr};
@@ -303,7 +319,7 @@ static_assert(sizeof(kModTargetNames) / sizeof(kModTargetNames[0]) == sizeof(kMo
 
 // Plug-in version, shown in the display header and the algorithm description.
 // History in README.md (Versionen).
-#define PERSEIDS_NT_VERSION "0.33"
+#define PERSEIDS_NT_VERSION "0.34"
 const char* const kVersion = "v" PERSEIDS_NT_VERSION;
 
 // Level match. Swarm (overlapping grains) comes out louder than Spectra (one
@@ -341,6 +357,11 @@ const char* const kDirection[] = {"Fwd", "Rev", "Rnd", nullptr};
 const char* const kRecStyle[] = {"PRS", "PLR", "CTR", nullptr};
 const char* const kResoScales[]  = {"Major", "Minor", "Pentatonic", nullptr};
 const char* const kResoTunings[] = {"Equal", "Just", nullptr};
+const char* const kEnsembleModes[] = {"Detune", "Chorus", nullptr};
+const char* const kSpectraWaves[]  = {"Raw", "Clean", nullptr};
+const char* const kAnalysisModes[] = {"Trail mix", "Per Trail", nullptr};
+const char* const kGrainReading[]  = {"Linear", "Cubic", nullptr};
+const char* const kDensities[]     = {"x1", "x2", nullptr};
 const char* const kSpectraModes[] = {"Classic", "Rich", nullptr};
 const char* const kMatchSpeeds[] = {"Slow", "Medium", "Fast", nullptr};
 const char* const kClockRes[]    = {"1 PPQN", "2 PPQN", "4 PPQN", "24 PPQN", nullptr};
@@ -498,6 +519,18 @@ const _NT_parameter kParameterDefs[kNumParams] = {
     // Classic by default: presets saved before v0.33 keep their sound.
     P_ENUM("Spectra mode", 1, 0, kSpectraModes)
     P_NUM("Spectra width", 0, 100, 60, kNT_unitPercent, 0) // Rich only
+
+    P_ENUM("Ensemble mode", 1, 0, kEnsembleModes)
+    P_ENUM("Spectra waves", 1, 0, kSpectraWaves)
+    P_NUM("Breath", 0, 100, 0, kNT_unitPercent, 0)
+    P_ENUM("Bass detail", 1, 0, kOffOn)
+    P_ENUM("Analysis", 1, 0, kAnalysisModes)
+    P_NUM("Grain length", 20, 1000, 100, kNT_unitMs, 0)
+    P_NUM("Grain jitter", 0, 100, 0, kNT_unitPercent, 0)
+    P_ENUM("Grain reading", 1, 0, kGrainReading)
+    P_ENUM("Density", 1, 0, kDensities)
+    // Share of the NT's CPU at which Perseids starts to thin itself out.
+    P_NUM("CPU limit", 30, 80, 50, kNT_unitPercent, 0)
 };
 
 const uint8_t kPageTrails[]  = {kParamCount, kParamThreshold, kParamContRec,
@@ -505,11 +538,14 @@ const uint8_t kPageTrails[]  = {kParamCount, kParamThreshold, kParamContRec,
                                 kParamClear};
 const uint8_t kPageTime[]    = {kParamBuffer, kParamHold, kParamFadeIn, kParamFadeOut};
 const uint8_t kPageEngines[] = {kParamBlend, kParamDryWet, kParamLevelMatch, kParamMatchSpeed, kParamPitchSpectra,
-                                kParamPitchSwarm, kParamOutLevel};
+                                kParamPitchSwarm, kParamOutLevel, kParamCpuLimit};
 const uint8_t kPageSpectra[] = {kParamPartials, kParamWaveshape, kParamUmbra,
-                                kParamEnsemble, kParamSpectraMode, kParamSpectraWidth};
+                                kParamEnsemble, kParamSpectraMode, kParamSpectraWidth,
+                                kParamEnsembleMode, kParamSpectraWaves, kParamBreath,
+                                kParamBassDetail, kParamAnalysis};
 const uint8_t kPageSwarm[]   = {kParamSize, kParamSpread, kParamScan, kParamScatter,
-                                kParamAtmosphere, kParamDirection};
+                                kParamAtmosphere, kParamDirection, kParamGrainLength,
+                                kParamGrainJitter, kParamGrainReading, kParamDensity};
 const uint8_t kPageMixer[]   = {
     kParamTrailLevel1, kParamTrailLevel1 + 1, kParamTrailLevel1 + 2,
     kParamTrailLevel1 + 3, kParamTrailLevel1 + 4,
@@ -613,6 +649,14 @@ struct Engines
     float sw_l[kChunk];
     float sw_r[kChunk];
 
+    // Analysis per Trail: Trail 1 uses `spectra`, the others these.
+    SpectraEngine trail_spectra[kTrailCount - 1];
+    float         tap[kTrailCount][kChunk];
+    float*        taps[kTrailCount];
+    float         tr_l[kChunk];
+    float         tr_r[kChunk];
+    SpectraEngine& Sp(size_t t) { return t == 0 ? spectra : trail_spectra[t - 1]; }
+
     // Mod view: recent destination values per slot (0…255 of the travel),
     // written by draw() about 25 times a second, ~2 s shown.
     static constexpr int kModHist = 48;
@@ -675,6 +719,12 @@ struct PerseidsAlgorithm : public _NT_algorithm
     };
     Loudness lm_in, lm_sp, lm_sw;
     int      match_speed;   // 0 Slow, 1 Medium, 2 Fast
+    bool     per_trail;     // Spectra analyses every Trail on its own
+    float    cpu_limit;     // share of the NT's CPU before thinning
+    size_t   sp_cur;        // per Trail: whose analysis is running
+    uint32_t sp_tail[kTrailCount]; // samples until a silent engine rests
+    int      sp_cap;        // Rich: partial limit under load
+    int      sp_cap_wait;
     float    lm_sp_lock;    // seconds of signal learned so far (lock-in)
     float    lm_sw_lock;
     float    lm_g_sp; // gains applied right now
@@ -885,6 +935,12 @@ void ReadParams(PerseidsAlgorithm* a)
     s.ensemble      = Pv(a, kParamEnsemble) * 0.01f;
     s.rich          = ParamValue(a, kParamSpectraMode) != 0;
     s.width         = Pv(a, kParamSpectraWidth) * 0.01f;
+    s.chorus        = ParamValue(a, kParamEnsembleMode) != 0;
+    s.clean         = ParamValue(a, kParamSpectraWaves) != 0;
+    s.breath        = Pv(a, kParamBreath) * 0.01f;
+    s.bass          = ParamValue(a, kParamBassDetail) != 0;
+    a->per_trail    = s.rich && ParamValue(a, kParamAnalysis) != 0;
+    a->cpu_limit    = static_cast<float>(ParamValue(a, kParamCpuLimit)) * 0.01f;
 
     SwarmParamValues& w = a->swarm_p;
     a->blend            = Pv(a, kParamBlend) * 0.01f;
@@ -897,6 +953,10 @@ void ReadParams(PerseidsAlgorithm* a)
     w.scatter           = Pv(a, kParamScatter) * 0.01f;
     w.atmosphere        = Pv(a, kParamAtmosphere) * 0.01f;
     w.direction         = static_cast<float>(PvI(a, kParamDirection));
+    w.grain_s           = Pv(a, kParamGrainLength) * 0.001f;
+    w.jitter            = Pv(a, kParamGrainJitter) * 0.01f;
+    w.cubic             = ParamValue(a, kParamGrainReading) != 0;
+    w.density           = ParamValue(a, kParamDensity) != 0 ? 2.f : 1.f;
 
     a->out_gain = std::pow(10.f, Pv(a, kParamOutLevel) / 20.f);
     a->dry_wet  = Pv(a, kParamDryWet) * 0.01f;
@@ -943,6 +1003,9 @@ struct DramLayout
     size_t mags;
     size_t smooth;
     size_t ring;
+    size_t sp_stride; // mags + smooth + ring per engine, bass buffers behind
+    size_t bass_ring;
+    size_t bass_smooth;
     size_t trails;
     size_t capacity;
     size_t total;
@@ -963,6 +1026,13 @@ DramLayout Layout(int seconds)
     at += Align16(SpectraEngine::kBinCount * sizeof(float));
     l.ring = at;
     at += Align16(SpectraEngine::kInputRing * sizeof(float));
+    l.bass_ring = at;
+    at += Align16(SpectraEngine::kBassRing * sizeof(float));
+    l.bass_smooth = at;
+    at += Align16(SpectraEngine::kBassBins * sizeof(float));
+    // One set of work buffers per Trail (the window is shared).
+    l.sp_stride = at - l.mags;
+    at += (kTrailCount - 1) * l.sp_stride;
     l.capacity = TrailCapacity(static_cast<float>(seconds), sr);
     l.trails   = at;
     at += Align16(kTrailCount * l.capacity * sizeof(TrailSample));
@@ -1028,11 +1098,25 @@ _NT_algorithm* construct(const _NT_algorithmMemoryPtrs& ptrs,
     bank.capacity = l.capacity;
     a->eng->capture.Init(sr, bank);
 
-    a->eng->spectra.Init(sr,
-                         SpectraEngine::Buffers{reinterpret_cast<float*>(base + l.window),
-                                                reinterpret_cast<float*>(base + l.mags),
-                                                reinterpret_cast<float*>(base + l.smooth),
-                                                reinterpret_cast<float*>(base + l.ring)});
+    for(size_t t = 0; t < kTrailCount; ++t)
+    {
+        uint8_t* const b = base + t * l.sp_stride;
+        a->eng->Sp(t).Init(sr,
+                           SpectraEngine::Buffers{reinterpret_cast<float*>(base + l.window),
+                                                  reinterpret_cast<float*>(b + l.mags),
+                                                  reinterpret_cast<float*>(b + l.smooth),
+                                                  reinterpret_cast<float*>(b + l.ring),
+                                                  reinterpret_cast<float*>(b + l.bass_ring),
+                                                  reinterpret_cast<float*>(b + l.bass_smooth)});
+        a->eng->taps[t] = a->eng->tap[t];
+        a->sp_tail[t]   = 0;
+    }
+    a->eng->capture.SetTrailTaps(a->eng->taps);
+    a->per_trail   = false;
+    a->cpu_limit   = 0.5f;
+    a->sp_cur      = 0;
+    a->sp_cap      = static_cast<int>(SpectraEngine::kMaxPartials);
+    a->sp_cap_wait = 0;
     a->eng->swarm.Init(sr, &a->eng->capture);
     a->eng->reso.Init(sr);
 
@@ -1436,15 +1520,70 @@ bool UpdateMod(PerseidsAlgorithm* a, const float* busFrames, int numFrames, int 
     return active > 0;
 }
 
+// Per Trail: 64 partials in all, shared by the Trails in use; each Trail has
+// its own place in the stereo picture.
+void SyncSpectra(PerseidsAlgorithm* a)
+{
+    static const float kPlace[kTrailCount] = {0.f, -0.55f, 0.55f, -0.3f, 0.3f};
+    SpectraParamValues p = a->spectra_p;
+    if(p.rich && p.partials > static_cast<float>(a->sp_cap))
+        p.partials = static_cast<float>(a->sp_cap);
+    if(a->per_trail)
+    {
+        const float share = 64.f / Clampf(a->capture_p.count, 1.f, static_cast<float>(kTrailCount));
+        if(p.partials > share)
+            p.partials = share;
+        p.spread = 0.4f;
+    }
+    for(size_t t = 0; t < kTrailCount; ++t)
+    {
+        p.center = a->per_trail ? kPlace[t] : 0.f;
+        a->eng->Sp(t).SyncFromUi(p, a->swarm_p.pitch_both);
+    }
+}
+
 void ApplyParams(PerseidsAlgorithm* a)
 {
     a->dirty = false; // clear first: a change during the read sets it again
     ReadParams(a);
     Engines& e = *a->eng;
     e.capture.SyncFromUi(a->capture_p, a->mixer, a->playing, a->spatial_p);
-    e.spectra.SyncFromUi(a->spectra_p, a->swarm_p.pitch_both);
+    SyncSpectra(a);
     e.swarm.SetParams(a->swarm_p);
     e.reso.SyncFromUi(a->reso_p, a->reso_scale, a->reso_tuning);
+}
+
+// One slice of Spectra analysis. Per Trail the engines take turns, one hop at
+// a time, so the cost of a slice stays the same; only the hops of each Trail
+// come less often (five Trails: every 30–40 ms instead of 21).
+void AnalyseSlice(PerseidsAlgorithm* a)
+{
+    Engines& e     = *a->eng;
+    bool     extra = a->per_trail;
+    for(size_t t = 1; t < kTrailCount; ++t)
+        extra = extra || a->sp_tail[t] > 0;
+    if(!extra)
+    {
+        a->sp_cur = 0;
+        e.spectra.AnalysisSlice();
+        return;
+    }
+    for(size_t tries = 0; tries < kTrailCount; ++tries)
+    {
+        const size_t t = a->sp_cur;
+        if(a->sp_tail[t] > 0 || (t == 0 && !a->per_trail))
+        {
+            const bool idle = e.Sp(t).AnalysisIdle();
+            e.Sp(t).AnalysisSlice();
+            if(!e.Sp(t).AnalysisIdle())
+                return;
+            a->sp_cur = (t + 1) % kTrailCount;
+            if(!idle)
+                return; // finished its hop, that was the work for now
+        }
+        else
+            a->sp_cur = (t + 1) % kTrailCount;
+    }
 }
 
 void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
@@ -1584,7 +1723,26 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
         }
 
         e.capture.Process(e.in_l, e.in_r, e.dry_l, e.dry_r, e.trail_mix, n);
-        e.spectra.PushInput(e.trail_mix, n);
+        if(!a->per_trail)
+            e.spectra.PushInput(e.trail_mix, n);
+        // The other Trails' engines: fed with their own Trail or, back on
+        // Trail mix, with silence until they have faded out.
+        for(size_t t = a->per_trail ? 0 : 1; t < kTrailCount; ++t)
+        {
+            bool sound = false;
+            if(a->per_trail)
+                for(int i = 0; i < n && !sound; ++i)
+                    sound = e.tap[t][i] != 0.f;
+            else if(a->sp_tail[t] > 0)
+                for(int i = 0; i < n; ++i)
+                    e.tap[t][i] = 0.f;
+            if(sound)
+                a->sp_tail[t] = static_cast<uint32_t>(sr * 2.f);
+            else
+                a->sp_tail[t] -= a->sp_tail[t] < static_cast<uint32_t>(n) ? a->sp_tail[t] : static_cast<uint32_t>(n);
+            if(a->sp_tail[t] > 0)
+                e.Sp(t).PushInput(e.tap[t], n);
+        }
 
         float sp_ms = 0.f; // mean squares before any gain, for Level match
         float sw_ms = 0.f;
@@ -1592,7 +1750,22 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
         float g_sw0 = 1.f;
         if(run_spectra)
         {
-            e.spectra.Process(e.sp_l, e.sp_r, n); // Classic: both the same
+            if(a->per_trail && a->sp_tail[0] == 0)
+                for(int i = 0; i < n; ++i)
+                    e.sp_l[i] = e.sp_r[i] = 0.f;
+            else
+                e.spectra.Process(e.sp_l, e.sp_r, n); // Classic: both the same
+            for(size_t t = 1; t < kTrailCount; ++t)
+            {
+                if(a->sp_tail[t] == 0)
+                    continue;
+                e.Sp(t).Process(e.tr_l, e.tr_r, n);
+                for(int i = 0; i < n; ++i)
+                {
+                    e.sp_l[i] += e.tr_l[i];
+                    e.sp_r[i] += e.tr_r[i];
+                }
+            }
             if(a->spectra_p.rich)
                 for(int i = 0; i < n; ++i)
                     sp_ms += 0.5f * (e.sp_l[i] * e.sp_l[i] + e.sp_r[i] * e.sp_r[i]);
@@ -1720,7 +1893,7 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
         {
             a->slice_acc -= kSliceSamples;
             if(a->blend < 0.98f)
-                e.spectra.AnalysisSlice();
+                AnalyseSlice(a);
             e.swarm.WindowSlice();
         }
     }
@@ -1754,13 +1927,30 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
     {
         float load = 0.f;
 #if defined(__arm__)
-        // 600 MHz core; Perseids may take up to half of it before thinning.
-        const float budget = 0.5f * 600e6f
+        // 600 MHz core; CPU limit (50 %) is the share before thinning.
+        const float budget = a->cpu_limit * 600e6f
                              * (static_cast<float>(a->gov_acc)
                                 / static_cast<float>(NT_globals.sampleRate));
         load = static_cast<float>(a->gov_cycles) / budget;
 #endif
         e.swarm.UpdateGovernor(load);
+        // Rich can cost more than Swarm: under load it gives up its quietest
+        // partials too. Slowly (every ~0.1 s), because they fade out first.
+        if(a->spectra_p.rich && ++a->sp_cap_wait >= 20)
+        {
+            const int top = static_cast<int>(SpectraEngine::kMaxPartials);
+            int       cap = a->sp_cap;
+            a->sp_cap_wait = 0;
+            if(load > 0.94f && cap > static_cast<int>(SpectraEngine::kMinPartials))
+                cap -= 4;
+            else if(load < 0.72f && cap < top)
+                cap += 1;
+            if(cap != a->sp_cap)
+            {
+                a->sp_cap = cap;
+                SyncSpectra(a);
+            }
+        }
         a->gov_acc    = 0;
         a->gov_cycles = 0;
     }
@@ -2061,6 +2251,7 @@ int FormatParam(const _NT_parameter& d, int v, char* buff)
         case kNT_unitDb: u = " dB"; break;
         case kNT_unitHz: u = " Hz"; break;
         case kNT_unitSeconds: u = " s"; break;
+        case kNT_unitMs: u = " ms"; break;
         case kNT_unitCents: u = " c"; break;
         default: break;
     }

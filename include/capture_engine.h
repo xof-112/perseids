@@ -75,6 +75,10 @@ class CaptureEngine
                  float*       trail_mix,
                  size_t       size);
 
+    // Optional: each Trail's own share of trail_mix, kTrailCount buffers of
+    // at least the block size (null = off, the default).
+    void SetTrailTaps(float* const* taps) { trail_taps_ = taps; }
+
     // Same-callback reader for Swarm (after Capture::Process).
     const SwarmTrailView* SwarmViews() const { return swarm_views_; }
     CloudPan              LastCloudPan() const { return cloud_pan_; }
@@ -233,6 +237,7 @@ class CaptureEngine
     // Per instance, so several plug-in instances never share Trail state.
     SwarmTrailView swarm_views_[kTrailCount];
     CloudPan       cloud_pan_;
+    float* const*  trail_taps_ = nullptr;
 };
 
 } // namespace perseids

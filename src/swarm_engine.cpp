@@ -30,7 +30,9 @@ inline float BipolarNorm(float v, float min_v, float max_v)
 constexpr float kPi = 3.14159265358979323846f;
 // Grain length is no longer on Size (Size = concurrent count). Fixed mid-cloud
 // duration keeps the wash dense when the pool is large.
-constexpr float kGrainDurationSec = 0.100f;
+// (SwarmParamValues::grain_s, 100 ms unless the platform offers a control.)
+constexpr float kGrainMinSec = 0.010f;
+constexpr float kGrainMaxSec = 2.f;
 
 // Blur is quantised to this grid before the envelope table is rebuilt, so a
 // full Atmosphere sweep costs a bounded number of rebuilds instead of one per
@@ -63,6 +65,8 @@ void SwarmEngine::Init(float sample_rate, const CaptureEngine* capture)
     params_          = SwarmParamValues{};
     spawn_phase_     = 0.f;
     spawn_trail_     = 0;
+    spawn_stretch_   = 1.f;
+    grain_hi_        = 0;
     rng_             = 0xA5A5u;
     slew_l_ = slew_r_ = 0.f;
     hold_l_ = hold_r_ = 0.f;
@@ -189,6 +193,14 @@ void SwarmEngine::SyncFromUi(const SwarmParamValues& params, uint32_t now_ms)
 
 void SwarmEngine::UpdateGovernor(float cpu_load)
 {
+    // A pool larger than Size: come down to what is wanted first, so that
+    // thinning is heard at once and not only after the unused head room.
+    if(cpu_load > kGovEngage && grain_cap_ > kSizeMax)
+    {
+        const size_t top = WantedGrains() > kSizeMax ? WantedGrains() : kSizeMax;
+        if(grain_cap_ > top)
+            grain_cap_ = top;
+    }
     if(cpu_load > kGovEngage && grain_cap_ > kMinGrains)
     {
         const size_t step
@@ -223,7 +235,7 @@ float SwarmEngine::PitchRatio() const
 
 float SwarmEngine::GrainDurationSec() const
 {
-    return kGrainDurationSec;
+    return Clampf(params_.grain_s, kGrainMinSec, kGrainMaxSec);
 }
 
 size_t SwarmEngine::WantedGrains() const
@@ -233,6 +245,10 @@ size_t SwarmEngine::WantedGrains() const
         n = static_cast<int>(kSizeMin);
     if(n > static_cast<int>(kSizeMax))
         n = static_cast<int>(kSizeMax);
+    if(params_.density > 1.f)
+        n = static_cast<int>(static_cast<float>(n) * params_.density + 0.5f);
+    if(n > static_cast<int>(kMaxGrains))
+        n = static_cast<int>(kMaxGrains);
     return static_cast<size_t>(n);
 }
 
@@ -271,6 +287,33 @@ float SwarmEngine::ReadInterp(size_t trail, float pos, float play_f) const
     return a + (b - a) * frac;
 }
 
+float SwarmEngine::ReadCubic(size_t trail, float pos, float play_f) const
+{
+    if(play_f < 4.f)
+        return 0.f;
+
+    while(pos < 0.f)
+        pos += play_f;
+    while(pos >= play_f)
+        pos -= play_f;
+
+    const size_t play = static_cast<size_t>(play_f);
+    size_t       i0   = static_cast<size_t>(pos);
+    if(i0 >= play)
+        i0 = play - 1;
+    const float        t  = pos - static_cast<float>(i0);
+    const TrailSample* b  = capture_->TrailData(trail);
+    const float        xm = TrailToFloat(b[i0 > 0 ? i0 - 1 : play - 1]);
+    const float        x0 = TrailToFloat(b[i0]);
+    const float        x1 = TrailToFloat(b[i0 + 1 < play ? i0 + 1 : i0 + 1 - play]);
+    const float        x2 = TrailToFloat(b[i0 + 2 < play ? i0 + 2 : i0 + 2 - play]);
+    // Catmull-Rom.
+    const float c1 = 0.5f * (x1 - xm);
+    const float c2 = xm - 2.5f * x0 + 2.f * x1 - 0.5f * x2;
+    const float c3 = 0.5f * (x2 - xm) + 1.5f * (x0 - x1);
+    return ((c3 * t + c2) * t + c1) * t + x0;
+}
+
 void SwarmEngine::SpawnGrain(size_t trail,
                              float  play_f,
                              float  dur_n,
@@ -288,6 +331,8 @@ void SwarmEngine::SpawnGrain(size_t trail,
     }
     if(slot >= cap)
         return;
+    if(slot >= grain_hi_)
+        grain_hi_ = slot + 1;
 
     const float spread  = Clampf(params_.spread, 0.f, 1.f);
     const float scatter = Clampf(params_.scatter, 0.f, 1.f);
@@ -370,6 +415,15 @@ void SwarmEngine::Process(float* out_l, float* out_r, size_t size)
     const float spawn_interval
         = dur_n / static_cast<float>(cap > 0 ? cap : 1);
     const float pitch = PitchRatio();
+    // Jitter bunches grains up now and then: let those use spare slots
+    // instead of dropping them (never while the governor is thinning).
+    const float jitter = Clampf(params_.jitter, 0.f, 1.f);
+    size_t      slots  = cap;
+    if(jitter > 0.f && grain_cap_ >= want)
+        slots = cap + cap / 2 < kMaxGrains ? cap + cap / 2 : kMaxGrains;
+    if(jitter <= 0.f)
+        spawn_stretch_ = 1.f;
+    const bool cubic = params_.cubic;
 
     // Per-Trail block constants. SwarmViews() is written once per block at the
     // end of Capture::Process, so none of this can change inside the loop.
@@ -391,6 +445,7 @@ void SwarmEngine::Process(float* out_l, float* out_r, size_t size)
     }
 
     // Grain pan × Trail Pan Drift: both factors hold for the whole block.
+    size_t hi = 0;
     for(size_t i = 0; i < kMaxGrains; ++i)
     {
         Grain& g = grains_[i];
@@ -401,7 +456,9 @@ void SwarmEngine::Process(float* out_l, float* out_r, size_t size)
         const float pn = 1.f / std::sqrt(pl * pl + pr * pr + 1e-6f);
         g.eff_l        = pl * pn;
         g.eff_r        = pr * pn;
+        hi             = i + 1;
     }
+    grain_hi_ = hi;
 
     for(size_t n = 0; n < size; ++n)
     {
@@ -419,16 +476,21 @@ void SwarmEngine::Process(float* out_l, float* out_r, size_t size)
         }
 
         spawn_phase_ += 1.f;
-        if(spawn_phase_ >= spawn_interval)
+        if(spawn_phase_ >= spawn_interval * spawn_stretch_)
         {
-            spawn_phase_ -= spawn_interval;
+            spawn_phase_ -= spawn_interval * spawn_stretch_;
+            // A shorter grain length or more grains: no burst to catch up.
+            if(spawn_phase_ > spawn_interval)
+                spawn_phase_ = 0.f;
+            if(jitter > 0.f)
+                spawn_stretch_ = 1.f + 0.9f * jitter * (NextRand() * 2.f - 1.f);
             // Round-robin among playable trails.
             for(size_t tries = 0; tries < kTrailCount; ++tries)
             {
                 const size_t t = (spawn_trail_ + tries) % kTrailCount;
                 if(play_f[t] >= 32.f && tgain[t] > 1e-4f)
                 {
-                    SpawnGrain(t, play_f[t], dur_n, pitch, cap);
+                    SpawnGrain(t, play_f[t], dur_n, pitch, slots);
                     spawn_trail_ = (t + 1) % kTrailCount;
                     break;
                 }
@@ -438,7 +500,7 @@ void SwarmEngine::Process(float* out_l, float* out_r, size_t size)
         float mix_l = 0.f;
         float mix_r = 0.f;
         int   n_on  = 0;
-        for(size_t i = 0; i < kMaxGrains; ++i)
+        for(size_t i = 0; i < grain_hi_; ++i)
         {
             Grain& g = grains_[i];
             if(!g.active)
@@ -461,7 +523,8 @@ void SwarmEngine::Process(float* out_l, float* out_r, size_t size)
                                static_cast<int>(g.pos / rad_q))
                            * rad_q;
             }
-            const float sample = ReadInterp(t, read_pos, pf);
+            const float sample = cubic ? ReadCubic(t, read_pos, pf)
+                                       : ReadInterp(t, read_pos, pf);
 
             // Tabulated grain envelope (Hann → blurred plateau).
             const float ax = g.age * static_cast<float>(kWindowLut);

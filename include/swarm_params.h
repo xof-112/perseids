@@ -33,6 +33,11 @@ struct SwarmParamValues
     float scatter      = 0.75f; // spawn spray around scan head 0..1
     float atmosphere   = 0.f;   // bipolar: Blur←0→Radiation
     float direction    = 0.f;   // 0 Fwd · 1 Rev · 2 Rnd
+    // Not in the firmware UI; the defaults are the engine as it always was.
+    float grain_s      = 0.1f;  // grain length in seconds
+    float jitter       = 0.f;   // 0..1 — spawn intervals drift apart
+    bool  cubic        = false; // 4-point instead of linear reading
+    float density      = 1.f;   // multiplies size (limit: kMaxGrains)
 };
 
 } // namespace perseids

@@ -16,7 +16,7 @@ PERSEIDS_C   := $(addprefix $(CMSIS)/Source/, \
                 BasicMathFunctions/arm_mult_f32.c ComplexMathFunctions/arm_cmplx_mag_f32.c \
                 CommonTables/arm_common_tables.c CommonTables/arm_const_structs.c)
 
-PERSEIDS_DEFS := -DPERSEIDS_TRAIL_INT16 -DARM_DSP_CONFIG_TABLES -DARM_FFT_ALLOW_TABLES \
+PERSEIDS_DEFS := -DPERSEIDS_TRAIL_INT16 -DPERSEIDS_MAX_GRAINS=48 -DARM_DSP_CONFIG_TABLES -DARM_FFT_ALLOW_TABLES \
                  -DARM_TABLE_TWIDDLECOEF_F32_1024 -DARM_TABLE_BITREVIDX_FLT_1024 \
                  -DARM_TABLE_TWIDDLECOEF_RFFT_F32_2048 -D__GNUC_PYTHON__
 PERSEIDS_INCS := -I$(NT)/distingNT_API/include -I$(ROOT)/include -I$(DAISYSP) -I$(DAISYSP)/Utility \

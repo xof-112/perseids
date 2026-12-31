@@ -12,7 +12,7 @@ Gebaut gegen distingNT_API v14 (Submodul `distingNT_API`, Stand 6975a63). GPL-3.
 
 ## Installation
 
-- **NT:** `plugins/perseids.o` nach `programs/plug-ins/` auf die microSD-Karte, NT neu starten, Algorithmus **Perseids** hinzufügen. Beim Hinzufügen fragt der NT nach **Trail seconds** (1–30 s, Standard 10): so viel Aufnahmezeit bekommt jeder Trail. 16 Bit pro Sample, also 5 × 10 s ≈ 4,9 MB DRAM, 5 × 30 s ≈ 14,5 MB.
+- **NT:** `plugins/perseids.o` nach `programs/plug-ins/` auf die microSD-Karte, NT neu starten, Algorithmus **Perseids** hinzufügen. Beim Hinzufügen fragt der NT nach **Trail seconds** (1–30 s, Standard 10): so viel Aufnahmezeit bekommt jeder Trail. 16 Bit pro Sample, also 5 × 10 s ≈ 5,2 MB DRAM, 5 × 30 s ≈ 14,5 MB.
 - **nt_emu (VCV Rack, Windows):** `emu/perseids.dll` nach `%LOCALAPPDATA%\Rack2\disting-nt-plugins\`. Braucht dieselbe für Windows gebaute nt_emu-Fassung wie Duett (Anleitung in `disting-nt-plugins/duett-nt/README.md`, Abschnitt „Am PC ausprobieren“). Die DLL bringt ihre eigene Brücke mit (`emu/nt_win_shim.cpp`, aus Duett übernommen).
 
 ## Bedienung
@@ -47,9 +47,9 @@ Alle Regler sind normale NT-Parameter, also per CV oder MIDI steuerbar.
 |---|---|
 | Trails | Count 1–5 · Threshold % · Cont. Rec · Overwrite · Capture · Play · Clear trails (bestätigen; auch per Gate) |
 | Time | Buffer 0,1–30 s (Obergrenze = *Trail seconds*) · Hold 0–30 s / INF (wirkt sofort auf laufende Trails) · Fade in · Fade out (0–5 s) |
-| Engines | Blend % · Dry/Wet % · Level match Off/On (On) · Match speed Slow/Medium/Fast (Medium) · Pitch Spectra ±24 HT · Pitch Swarm ±24 HT · Output level −24…+24 dB |
-| Spectra | Partials 4–32 · Waveshape (Saw ← 0 → Fold) · Umbra/Aurora · Ensemble · Spectra mode Classic/Rich (Classic) · Spectra width % (60, nur Rich) |
-| Swarm | Size · Spread · Scan · Scatter · Atmosphere · Direction (Fwd/Rev/Rnd) |
+| Engines | Blend % · Dry/Wet % · Level match Off/On (On) · Match speed Slow/Medium/Fast (Medium) · Pitch Spectra ±24 HT · Pitch Swarm ±24 HT · Output level −24…+24 dB · CPU limit |
+| Spectra | Partials 4–32 · Waveshape (Saw ← 0 → Fold) · Umbra/Aurora · Ensemble · Spectra mode Classic/Rich (Classic) · Spectra width % (60, nur Rich) · Ensemble mode · Spectra waves · Breath · Bass detail · Analysis |
+| Swarm | Size · Spread · Scan · Scatter · Atmosphere · Direction (Fwd/Rev/Rnd) · Grain length · Grain jitter · Grain reading · Density |
 | Resonator | Reso mix (25 %) · Reso decay · Reso damping · Reso spread · Reso pitch ±12 HT · Reso quantize · Reso scale (Major/Minor/Pentatonic) · Reso tuning (Equal/Just) · Reso V/Oct in |
 | Mixer | Level 1–5 · Lock 1–5 · Solo 1–5 |
 | Mod 1–12 | Mod in (CV-Eingang, leer = internes LFO) · Mod dest · Mod amount ±100 % · Mod offset ±100 % · Mod shape · Mod LFO rate 0,01–20 Hz · Mod sync Free / ÷ / × |
@@ -182,6 +182,7 @@ Die Version steht im Display neben „PERSEIDS“ und in der Algorithmus-Beschre
 | 0.31 | (ohne Clock-Seite) Nur noch 18,5 statt 50 KB schneller Codespeicher: `hot_code.txt` nennt den Code, der schnell bleiben muss, `place_dram.py` legt den Rest ins DRAM. Klang bitgleich |
 | 0.32 | Clock-Seite nach dem Handbuch neu geschrieben, zusammen mit 0.31. Neue Parameter am Ende der Liste; *Mod sync* zählt weiter Clock-Pulse, Klang bitgleich. VCV-Modul 2.0.32: großes Panel mit 12 zuweisbaren Reglern und acht Werkspresets wiederhergestellt |
 | 0.33 | *Spectra mode* **Rich** neben **Classic** (ab Werk Classic, bitgleich zu v0.32) und *Spectra width*; Swarm spielt jetzt alle Trails (vorher fast nur den ersten hörbaren). Level match bei der Pad-Prüfung +1,6 statt +1,2 dB, Prüfgrenze deshalb 2 statt 1,5 dB |
+| 0.34 | Neue Optionen, ab Werk alle neutral (bitgleich zu v0.33): Spectra (nur Rich) *Ensemble mode*, *Spectra waves*, *Breath*, *Bass detail*, *Analysis*; Swarm *Grain length*, *Grain jitter*, *Grain reading*, *Density*; Engines *CPU limit*. Vier neue Mod-Ziele am Ende der Liste (Spectra width, Breath, Grain length, Grain jitter). DRAM bei 10 s: 5,2 statt 4,9 MB |
 
 ## Spectra: Classic und Rich
 
@@ -194,15 +195,32 @@ Die Version steht im Display neben „PERSEIDS“ und in der Algorithmus-Beschre
 
 In der Firmware bleibt `SpectraParamValues::rich` auf `false`, Spectra klingt dort wie bisher. Die Swarm-Korrektur gilt auch für den Daisy.
 
+### Optionen seit v0.34 (nur in Rich)
+
+- **Ensemble mode** *Detune* / *Chorus*: zwei Oszillatoren je Teilton, links und rechts, mit langsamer Schwebung; Stärke über *Ensemble*, Breite über *Spectra width*.
+- **Spectra waves** *Raw* / *Clean*: Saw (PolyBLEP) und Fold (Integral-Verfahren) mit deutlich weniger Aliasing.
+- **Breath** 0–100 %: gefiltertes Rauschen in acht Bändern (400 Hz bis 11 kHz), das dem Rauschboden zwischen den Teiltönen folgt: Atem, Anschläge, Bogengeräusch. 50 % = gemessener Pegel.
+- **Bass detail** Off / On: unter 500 Hz eine zweite Analyse mit 5,9 statt 23,4 Hz Auflösung. Trennt enge tiefe Akkorde, reagiert dafür träger (171-ms-Fenster).
+- **Analysis** *Trail mix* / *Per Trail*: jeder Trail hat seine eigene Analyse, eigene Teiltöne und einen festen Platz im Stereobild (Trail 1 Mitte, 2 links, 3 rechts, 4 halb links, 5 halb rechts). Zusammen höchstens 64 Teiltöne, geteilt durch *Count*.
+
+## Swarm: Optionen seit v0.34
+
+- **Grain length** 20–1000 ms (ab Werk 100): kurz = körnig, lang = Fläche.
+- **Grain jitter** 0–100 %: unregelmäßige Startabstände.
+- **Grain reading** *Linear* / *Cubic*: sauberere Höhen beim Transponieren.
+- **Density** *x1* / *x2*: verdoppelt *Size*, höchstens 48 Grains.
+
+**CPU limit** (Seite *Engines*, 30–80 %, ab Werk 50 % wie bisher): Anteil des NT, ab dem Perseids sich ausdünnt. Zuerst Swarm wie bisher, in Rich zusätzlich langsam die Zahl der Teiltöne. Classic wird nicht ausgedünnt.
+
 ## Stand
 
 - Nativ getestet (über 110 Prüfungen je Fassung, NT- und nt_emu-Fassung), DLL unter Wine mit einem nt_emu-artigen Host geladen und gespielt.
-- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.32 und v0.33 dort noch nicht gemessen.
+- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.32 bis v0.34 dort noch nicht gemessen.
 - Firmware: Umbau der Engines bitgleich (Golden-Test vor/nach, 40 s Audio), Firmware-Link mit libDaisy geprüft.
 
 ## Offene Fragen
 
-- **Speicher des NT:** Die Plug-in-API kennt vier Bereiche (SRAM für den Algorithmus, DRAM für große Puffer, DTC für zeitkritische Daten, ITC für Code), nennt aber keine Größen. Perseids braucht je Instanz ≈ 6 KB SRAM und ≈ 4,9 MB DRAM bei 10 s Trails. **DRAM-Grenze des NT** für Plug-ins ist nicht dokumentiert; 5 × 30 s (14,5 MB) erst am Gerät ausprobieren.
+- **Speicher des NT:** Die Plug-in-API kennt vier Bereiche (SRAM für den Algorithmus, DRAM für große Puffer, DTC für zeitkritische Daten, ITC für Code), nennt aber keine Größen. Perseids braucht je Instanz ≈ 6 KB SRAM und ≈ 5,2 MB DRAM bei 10 s Trails. **DRAM-Grenze des NT** für Plug-ins ist nicht dokumentiert; 5 × 30 s (14,8 MB) erst am Gerät ausprobieren.
 - **Taste 4:** Hold INF (jetzt, wirkt sofort auf alle laufenden Trails) oder „alles festhalten“ wie Imprint in der Firmware (alle aktiven Trails locken)?
 - **Shift-Taste am NT (vorgemerkt):** am Gerät selbst die Poti-Ziele über eine Art Shift-Taste umschalten (gedrückt halten = zweite Belegung von Poti L/C/R) statt per Poti-Druck. Welche Taste, und ob halten oder umschalten, klärt sich am Gerät.
 - **CPU-Budget** des Governors (Hälfte des NT) ist geschätzt, am Gerät nachmessen.

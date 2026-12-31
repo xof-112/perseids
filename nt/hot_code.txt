@@ -5,6 +5,8 @@ _14stepEP13_NT
 nt_tanhf
 13SpectraEngine7Process
 13SpectraEngine11ProcessRich
+13SpectraEngine11RenderClean
+13SpectraEngine9AddBreath
 13SpectraEngine9PushInput
 13SpectraEngine7FastSin
 13SpectraEngine14ConsumeTargets
@@ -13,6 +15,7 @@ nt_tanhf
 11SwarmEngine7Process
 11SwarmEngine10SpawnGrain
 11SwarmEngine10ReadInterp
+11SwarmEngine9ReadCubic
 11SwarmEngine10PitchRatio
 11SwarmEngine11WindowSlice
 15ResonatorEngine7Process

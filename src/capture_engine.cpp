@@ -902,6 +902,7 @@ void CaptureEngine::Process(const float* in_l,
 
         // Mix playback
         float mix = 0.f;
+        float tap[kTrailCount] = {};
 
         for(size_t i = 0; i < static_cast<size_t>(count); ++i)
         {
@@ -948,6 +949,7 @@ void CaptureEngine::Process(const float* in_l,
             const size_t play = LoopPlayLength(v.length);
             const float  s    = ReadLooped(i, v.read_pos, v.length);
             mix += s * vca;
+            tap[i] = s * vca;
 
             ++v.read_pos;
             if(v.read_pos >= play)
@@ -1011,6 +1013,9 @@ void CaptureEngine::Process(const float* in_l,
         const float wet = mix * play_gain_;
         if(trail_mix != nullptr)
             trail_mix[n] = wet;
+        if(trail_taps_ != nullptr)
+            for(size_t i = 0; i < kTrailCount; ++i)
+                trail_taps_[i][n] = tap[i] * play_gain_;
         out_l[n] = dry_mon;
         out_r[n] = dry_mon;
     }

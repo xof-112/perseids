@@ -533,7 +533,7 @@ int main(int argc, char** argv)
         int32_t spec[1] = {10};
         calculateRequirements(req, spec);
         CHECK(req.numParameters == kNumParams, "%d parameters", kNumParams);
-        CHECK(req.dram > 4800000 && req.dram < 5200000, "DRAM for 5 x 10 s: %.2f MB", req.dram / 1e6);
+        CHECK(req.dram > 4800000 && req.dram < 5400000, "DRAM for 5 x 10 s: %.2f MB", req.dram / 1e6);
         CHECK(req.sram < 8192, "SRAM %u bytes (instance + parameter table)", req.sram);
         spec[0] = 30;
         calculateRequirements(req, spec);
@@ -746,6 +746,209 @@ int main(int argc, char** argv)
         }
         const int c = Clicks(all.l, 0.15f) + Clicks(all.r, 0.15f);
         CHECK(c == 0, "Classic/Rich switched while playing, clicks: %d", c);
+        g_alg = A.a;
+    }
+
+    // --- v0.34 options ------------------------------------------------------
+    {
+        using Set = std::vector<std::pair<int, int>>;
+        // One infinite Trail of `in`, then the cloud from second `from` on.
+        auto Play = [&](const Signal& in, float rec_s, const Set& set, int blend) {
+            Inst I = Make(10, g_params);
+            g_alg  = I.a;
+            SetP(I, kParamCount, 1);
+            SetP(I, kParamBuffer, static_cast<int>(rec_s * 10.f));
+            SetP(I, kParamHold, kHoldInf);
+            SetP(I, kParamFadeIn, 1);
+            SetP(I, kParamThreshold, 5);
+            SetP(I, kParamBlend, blend);
+            SetP(I, kParamPartials, 32);
+            SetP(I, kParamResoMix, 0);
+            SetP(I, kParamSpectraMode, 1);
+            for(const auto& kv : set)
+                SetP(I, kv.first, kv.second);
+            return Run(I, in, 24);
+        };
+        // Share of a signal's energy that is not on multiples of `f0`.
+        auto Off = [](const std::vector<float>& x, size_t from, size_t len, float f0) {
+            double all = 0, on = 0;
+            for(size_t i = 0; i < len; ++i)
+            {
+                const float w = 0.5f - 0.5f * std::cos(6.2831853f * i / (len - 1));
+                all += x[from + i] * x[from + i] * w * w;
+            }
+            for(int h = 1; h * f0 < 23000.f; ++h)
+                for(int k = -8; k <= 8; ++k)
+                {
+                    const float g = Goertzel(x, from, len, h * f0 + k * kSr / len);
+                    on += 2.0 * g * g / len;
+                }
+            return static_cast<float>(std::max(0.0, 1.0 - on / all));
+        };
+        const size_t at = 5 * 48000, len = 48000;
+
+        // Saw / fold: aliases of a high partial.
+        Signal hi;
+        hi.l.resize(48000 * 8);
+        for(size_t i = 0; i < hi.l.size(); ++i)
+            hi.l[i] = 3.f * std::sin(6.2831853 * std::fmod(3100.0 * i / 48000.0, 1.0));
+        hi.r.assign(hi.l.size(), 0.f);
+        for(int wave : {-100, 100})
+        {
+            float a[2];
+            for(int c : {0, 1})
+            {
+                Signal o = Play(hi, 2.f, {{kParamWaveshape, wave}, {kParamSpectraWaves, c}, {kParamSpectraWidth, 0}}, 0);
+                a[c]     = Off(o.l, at, len, StrongestHz(o.l, at, 4800, 3080.f, 3120.f));
+            }
+            CHECK(a[1] < 0.5f * a[0], "Clean %s: aliases %.2f %% → %.2f %%", wave < 0 ? "saw" : "fold",
+                  100.f * a[0], 100.f * a[1]);
+        }
+
+        // Ensemble: Chorus beats and is wide, Detune stands still.
+        {
+            float side[2], beat[2];
+            for(int c : {0, 1})
+            {
+                Signal o = Play(Tone(330.f, 9.f, 4.f), 2.f, {{kParamEnsemble, 60}, {kParamEnsembleMode, c}}, 0);
+                std::vector<float> d(o.l.size());
+                for(size_t i = 0; i < d.size(); ++i)
+                    d[i] = o.l[i] - o.r[i];
+                side[c]  = Rms(d, at) / Rms(o.l, at);
+                float lo = 1e9f, up = 0.f;
+                for(size_t i = at; i + 4800 < o.l.size(); i += 2400)
+                {
+                    const float e = Rms(o.l, i, i + 4800);
+                    lo = std::min(lo, e);
+                    up = std::max(up, e);
+                }
+                beat[c] = up / lo;
+            }
+            CHECK(side[1] > 1.5f * side[0], "Chorus is wide: side %.2f → %.2f, movement x%.2f → x%.2f", side[0], side[1], beat[0], beat[1]);
+        }
+
+        // Breath: noise in → noise out; a pure tone brings none.
+        {
+            Rng    rng;
+            Signal noise;
+            noise.l.resize(48000 * 8);
+            for(auto& x : noise.l)
+                x = rng.Next() * 2.f;
+            noise.r.assign(noise.l.size(), 0.f);
+            auto High = [&](const Signal& o) {
+                float e = 0.f;
+                for(float f = 2005.f; f < 9000.f; f += 137.f)
+                {
+                    const float g = Goertzel(o.l, at, len, f);
+                    e += g * g;
+                }
+                return std::sqrt(e);
+            };
+            const Set  off  = {{kParamLevelMatch, 0}};
+            const Set  on   = {{kParamLevelMatch, 0}, {kParamBreath, 50}};
+            const float n0 = High(Play(noise, 2.f, off, 0)), n1 = High(Play(noise, 2.f, on, 0));
+            const float t0 = High(Play(Tone(220.f, 8.f, 4.f), 2.f, off, 0)), t1 = High(Play(Tone(220.f, 8.f, 4.f), 2.f, on, 0));
+            CHECK(n1 > 2.f * n0 && t1 - t0 < 0.05f * n1, "Breath: noise %.1f → %.1f, steady tone %.2f → %.2f", n0, n1, t0, t1);
+        }
+
+        // Bass detail: three low tones a semitone or two apart.
+        {
+            const float hz[3] = {98.f, 110.f, 123.47f};
+            Signal      ch;
+            ch.l.assign(48000 * 12, 0.f);
+            for(float f : hz)
+                for(size_t i = 0; i < ch.l.size(); ++i)
+                    ch.l[i] += 1.2f * std::sin(6.2831853 * std::fmod(static_cast<double>(f) * i / 48000.0, 1.0));
+            ch.r.assign(ch.l.size(), 0.f);
+            float worst[2];
+            for(int b : {0, 1})
+            {
+                Signal o = Play(ch, 3.f, {{kParamBassDetail, b}}, 0);
+                float  g[3] = {}, top = 0.f;
+                for(int k = 0; k < 3; ++k)
+                {
+                    for(float x = hz[k] - 2.f; x <= hz[k] + 2.f; x += 0.25f)
+                        g[k] = std::max(g[k], Goertzel(o.l, 9 * 48000, 48000, x));
+                    top  = std::max(top, g[k]);
+                }
+                worst[b] = std::min(g[0], std::min(g[1], g[2])) / (top + 1e-9f);
+            }
+            CHECK(worst[1] > 0.5f && worst[1] > 2.f * worst[0], "Bass detail: weakest of three close tones %.2f → %.2f", worst[0], worst[1]);
+        }
+
+        // Cubic reading: images of an 8 kHz tone played a fourth lower.
+        {
+            Signal top;
+            top.l.resize(48000 * 8);
+            for(size_t i = 0; i < top.l.size(); ++i)
+                top.l[i] = 3.f * std::sin(6.2831853 * std::fmod(8000.0 * i / 48000.0, 1.0));
+            top.r.assign(top.l.size(), 0.f);
+            float a[2];
+            for(int c : {0, 1})
+            {
+                Signal o = Play(top, 2.f, {{kParamGrainReading, c}, {kParamPitchSwarm, -5}, {kParamScan, 0}, {kParamScatter, 0}}, 100);
+                double e = 0;
+                for(float f = 12000.f; f < 23000.f; f += 4.f)
+                {
+                    const float g = Goertzel(o.l, at, len / 4, f);
+                    e += g * g;
+                }
+                a[c] = static_cast<float>(std::sqrt(e)) / Rms(o.l, at);
+            }
+            CHECK(a[1] < 0.6f * a[0], "Cubic reading: high artefacts %.1f → %.1f", a[0], a[1]);
+        }
+
+        // Grain length, jitter, density: how many grains sound, no clicks.
+        for(const Set& set : {Set{{kParamGrainLength, 20}}, Set{{kParamGrainLength, 800}},
+                              Set{{kParamGrainJitter, 100}}, Set{{kParamDensity, 1}, {kParamSize, 24}},
+                              Set{{kParamGrainLength, 300}, {kParamGrainJitter, 60}, {kParamDensity, 1}, {kParamSize, 24}, {kParamGrainReading, 1}}})
+        {
+            Inst I = Make(10, g_params);
+            g_alg  = I.a;
+            SetP(I, kParamBlend, 100);
+            SetP(I, kParamSize, 16);
+            for(const auto& kv : set)
+                SetP(I, kv.first, kv.second);
+            Signal    o  = Run(I, mat, 24);
+            const int cl = Clicks(o.l, 0.15f) + Clicks(o.r, 0.15f);
+            CHECK(Finite(o.l) && cl == 0 && Rms(o.l) > 0.08f * Rms(mat.l), "Swarm %s %d%s: %.2f V, clicks %d",
+                  kParameterDefs[set[0].first].name, set[0].second, set.size() > 2 ? " + all" : "", Rms(o.l), cl);
+            if(set[0].first == kParamGrainLength && set.size() > 2)
+                WriteWav(g_out + "/swarm_new.wav", o);
+        }
+
+        // Per Trail and everything together; switched while playing.
+        for(int all : {0, 1})
+        {
+            Inst I = Make(10, g_params);
+            g_alg  = I.a;
+            SetP(I, kParamBlend, 0);
+            SetP(I, kParamPartials, 32);
+            SetP(I, kParamSpectraMode, 1);
+            SetP(I, kParamAnalysis, 1);
+            if(all)
+                for(const auto& kv : Set{{kParamEnsemble, 40}, {kParamEnsembleMode, 1}, {kParamSpectraWaves, 1},
+                                         {kParamWaveshape, 30}, {kParamBreath, 40}, {kParamBassDetail, 1}})
+                    SetP(I, kv.first, kv.second);
+            Signal o  = Run(I, mat, 24);
+            int    cl = Clicks(o.l, 0.15f) + Clicks(o.r, 0.15f);
+            CHECK(Finite(o.l) && cl == 0 && Peak(o.l) < 5.5f && Rms(o.l) > 0.08f * Rms(mat.l),
+                  "Per Trail%s: %.2f V, clicks %d", all ? " + all" : "", Rms(o.l), cl);
+            WriteWav(g_out + (all ? "/rich_all.wav" : "/rich_per_trail.wav"), o);
+            Signal join;
+            for(int k = 0; k < 8; ++k)
+            {
+                SetP(I, kParamAnalysis, k & 1);
+                SetP(I, kParamBassDetail, (k >> 1) & 1);
+                SetP(I, kParamEnsembleMode, (k >> 1) & 1);
+                SetP(I, kParamSpectraMode, k < 6);
+                Signal q = Run(I, Tone(220.f, 1.5f, 4.f), 24);
+                join.l.insert(join.l.end(), q.l.begin(), q.l.end());
+                join.r.insert(join.r.end(), q.r.begin(), q.r.end());
+            }
+            cl = Clicks(join.l, 0.15f) + Clicks(join.r, 0.15f);
+            CHECK(cl == 0, "options switched while playing, clicks %d", cl);
+        }
         g_alg = A.a;
     }
 
@@ -1397,7 +1600,7 @@ int main(int argc, char** argv)
         fast += fast < 0.f ? 1.f : 0.f;
         CHECK(std::fabs(slow - 0.1f) < 0.01f && std::fabs(fast / 0.01f - 11.f) < 0.5f,
               "Mod the mod: slot 2 raises slot 1's LFO from %.1f Hz to %.1f Hz", slow / 0.1f, fast / 0.01f);
-        CHECK(kNumModTargets == 85, "mod targets incl. amount / offset / rate of all 12 slots (%d)", kNumModTargets);
+        CHECK(kNumModTargets == 89, "mod targets incl. amount / offset / rate of all 12 slots (%d)", kNumModTargets);
         g_alg = A.a;
     }
 

@@ -16,12 +16,18 @@ namespace perseids
 class SwarmEngine
 {
   public:
+    // Pool size is a platform choice (NT/VCV: 48); Size itself ends at 24.
+#ifdef PERSEIDS_MAX_GRAINS
+    static constexpr size_t kMaxGrains = PERSEIDS_MAX_GRAINS;
+#else
     static constexpr size_t kMaxGrains = 24;
+#endif
     // Load-governor floor — below this the cloud thins out audibly.
     static constexpr size_t kMinGrains = 6;
     // Size CountNum range (UI) — governor may hold the live cap lower.
     static constexpr size_t kSizeMin = 4;
-    static constexpr size_t kSizeMax = kMaxGrains;
+    static constexpr size_t kSizeMax = 24;
+    static_assert(kMaxGrains >= kSizeMax, "pool smaller than Size");
     static constexpr size_t kTrailCount = CaptureEngine::kTrailCount;
     // Grain-envelope table. Linear interpolation over 1024 points keeps the
     // error near -110 dB, so the tabulated window is inaudible vs. the direct
@@ -76,6 +82,7 @@ class SwarmEngine
     float GrainDurationSec() const;
     size_t WantedGrains() const;
     float ReadInterp(size_t trail, float pos, float play_f) const;
+    float ReadCubic(size_t trail, float pos, float play_f) const;
     void  SpawnGrain(size_t trail,
                      float  play_f,
                      float  dur_n,
@@ -99,6 +106,8 @@ class SwarmEngine
     // Next Trail to spawn from. Must outlive the block: spawns are further
     // apart than a block is long, so a local counter always picked Trail 1.
     size_t spawn_trail_;
+    float  spawn_stretch_; // next interval ÷ nominal, 1 without jitter
+    size_t grain_hi_;      // slots in use end below this
     uint32_t rng_;
 
     // Double-buffered envelope table: the main loop fills the back buffer and

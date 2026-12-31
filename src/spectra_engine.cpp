@@ -1,5 +1,6 @@
 #include "spectra_engine.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -119,6 +120,46 @@ void SpectraEngine::Init(float sample_rate, const Buffers& buffers)
     fold_gain_         = 1.f;
     n_cand_            = 0;
     width_smooth_      = 0.f;
+    center_smooth_     = 0.f;
+    bass_write_        = 0;
+    bass_phase_        = 0;
+    bass_valid_        = false;
+    breath_rng_        = 0x2545F491u;
+    if(buf_.bass_ring)
+        std::memset(buf_.bass_ring, 0, kBassRing * sizeof(float));
+    if(buf_.bass_smooth)
+        std::memset(buf_.bass_smooth, 0, kBassBins * sizeof(float));
+    // 4th-order Butterworth low-pass at 2 kHz: flat to 500 Hz, and what the
+    // decimation would fold back there is more than 60 dB down.
+    for(int k = 0; k < 2; ++k)
+    {
+        const float w  = kTwoPi * 2000.f * sample_rate_inv_;
+        const float q  = k == 0 ? 0.5411961f : 1.3065630f;
+        const float al = std::sin(w) / (2.f * q);
+        const float c  = std::cos(w);
+        const float a0 = 1.f / (1.f + al);
+        const float b  = 0.5f * (1.f - c) * a0;
+        bass_lp_[k]    = {b, 2.f * b, b, -2.f * c * a0, (1.f - al) * a0, 0.f, 0.f};
+    }
+    // Breath bands: 0.6 octaves each, 500 Hz … 9.2 kHz.
+    for(size_t b = 0; b < kBreathBands; ++b)
+    {
+        const float f    = 500.f * std::pow(2.f, 0.6f * static_cast<float>(b));
+        const float w    = kTwoPi * f * sample_rate_inv_;
+        const float al   = std::sin(w) / (2.f * 2.4f);
+        const float a0   = 1.f / (1.f + al);
+        const Biquad q   = {al * a0, 0.f, -al * a0, -2.f * std::cos(w) * a0, (1.f - al) * a0, 0.f, 0.f};
+        breath_bp_[0][b] = breath_bp_[1][b] = q;
+        breath_edge_[b] = static_cast<size_t>(f * 0.8123f / bin_hz_);
+        breath_edge_[b + 1] = static_cast<size_t>(f * 1.2311f / bin_hz_);
+        // Quietest-quarter magnitude → gain for uniform noise (variance 1/3)
+        // so that the band carries the measured noise power (0.8: the
+        // targets rise faster than they fall).
+        breath_norm_[b] = 0.8f * std::sqrt(3.f * 0.42f / 0.6545f
+                                    / (0.2877f * 0.375f * static_cast<float>(kFftSize)));
+        breath_target_[b] = breath_gain_[b] = 0.f;
+    }
+
 
     std::memset(buf_.input_ring, 0, kInputRing * sizeof(float));
     std::memset(fft_time_, 0, sizeof(fft_time_));
@@ -142,6 +183,8 @@ void SpectraEngine::Init(float sample_rate, const Buffers& buffers)
     for(size_t i = 0; i < kMaxPartials; ++i)
     {
         phase_[i]       = static_cast<float>(i) * 0.017f;
+        phase2_[i]      = static_cast<float>(i) * 0.017f;
+        fold_x_[0][i] = fold_x_[1][i] = 0.f;
         osc_amp_[i]     = 0.f;
         osc_freq_[i]    = 110.f;
         target_amp_[i]  = 0.f;
@@ -185,6 +228,22 @@ void SpectraEngine::PushInput(const float* samples, size_t size)
         ++w;
     }
     input_write_.store(w, std::memory_order_release);
+
+    if(!BassOn())
+    {
+        bass_write_ = 0;
+        return;
+    }
+    for(size_t i = 0; i < size; ++i)
+    {
+        const float x = bass_lp_[1].Process(bass_lp_[0].Process(samples[i]));
+        if(++bass_phase_ >= kBassDecim)
+        {
+            bass_phase_ = 0;
+            buf_.bass_ring[bass_write_ & (kBassRing - 1)] = x;
+            ++bass_write_;
+        }
+    }
 }
 
 void SpectraEngine::PrepareUmbraAurora(const float* mags,
@@ -215,7 +274,8 @@ void SpectraEngine::PrepareUmbraAurora(const float* mags,
 
 void SpectraEngine::ApplyUmbraAuroraRange(float* mags,
                                           size_t begin,
-                                          size_t end) const
+                                          size_t end,
+                                          float  bin_hz) const
 {
     const float macro = shape_macro_;
     if(std::fabs(macro) < 0.001f)
@@ -228,7 +288,7 @@ void SpectraEngine::ApplyUmbraAuroraRange(float* mags,
         const float inv_peak = shape_inv_peak_;
         for(size_t i = begin; i < end; ++i)
         {
-            const float hz   = static_cast<float>(i) * bin_hz_;
+            const float hz   = static_cast<float>(i) * bin_hz;
             const float low  = Clampf(1.f - hz / 2000.f, 0.f, 1.f);
             const float loud = mags[i] * inv_peak;
             mags[i] *= (1.f - depth * low * loud);
@@ -243,7 +303,7 @@ void SpectraEngine::ApplyUmbraAuroraRange(float* mags,
         const float f3    = shape_f3_;
         for(size_t i = begin; i < end; ++i)
         {
-            const float hz = static_cast<float>(i) * bin_hz_;
+            const float hz = static_cast<float>(i) * bin_hz;
             const float d1 = (hz - f1) / (f1 * 0.35f + 30.f);
             const float d2 = (hz - f2) / (f2 * 0.35f + 30.f);
             const float d3 = (hz - f3) / (f3 * 0.35f + 30.f);
@@ -762,10 +822,20 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
         out[s].born    = false;
     }
 
+    // Below 500 Hz the fine bass analysis takes over once it has data.
+    const bool   bass     = bass_valid_ && BassOn();
+    const float  fine_hz  = bin_hz_ / static_cast<float>(kBassDecim);
+    const size_t fine_end = static_cast<size_t>(500.f / fine_hz);
+    const size_t main_beg = bass ? static_cast<size_t>(500.f / bin_hz_) + 1 : 2;
+
     float max_mag = 0.f;
-    for(size_t i = 2; i < max_bin; ++i)
+    for(size_t i = main_beg; i < max_bin; ++i)
         if(mags[i] > max_mag)
             max_mag = mags[i];
+    if(bass)
+        for(size_t i = 5; i <= fine_end; ++i)
+            if(buf_.bass_smooth[i] > max_mag)
+                max_mag = buf_.bass_smooth[i];
 
     if(max_mag < kSilenceMag)
     {
@@ -784,63 +854,72 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
         float freq;
         float rank;
         int   slot; // sounding slot it continues, −1 = new
+        float bin;  // bin width of the analysis it comes from
     };
     Peak   peaks[kMaxPeaks];
     size_t npeaks = 0;
 
     const float floor_mag
         = max_mag * kKeepRel > kAbsFloor ? max_mag * kKeepRel : kAbsFloor;
-    for(size_t i = 2; i < max_bin; ++i)
-    {
-        const float a = mags[i - 1];
-        const float b = mags[i];
-        const float c = mags[i + 1];
-        if(!(b > a && b > c && b > floor_mag))
-            continue;
-        size_t at = npeaks;
-        if(npeaks < kMaxPeaks)
-            ++npeaks;
-        else
+    auto scan = [&](const float* mags, size_t from, size_t to, float bin_hz) {
+        for(size_t i = from; i < to; ++i)
         {
-            // Full (noise): the quietest one makes room.
-            at = 0;
-            for(size_t k = 1; k < kMaxPeaks; ++k)
-                if(peaks[k].mag < peaks[at].mag)
-                    at = k;
-            if(peaks[at].mag >= b)
+            const float a = mags[i - 1];
+            const float b = mags[i];
+            const float c = mags[i + 1];
+            if(!(b > a && b > c && b > floor_mag))
                 continue;
+            size_t at = npeaks;
+            if(npeaks < kMaxPeaks)
+                ++npeaks;
+            else
+            {
+                // Full (noise): the quietest one makes room.
+                at = 0;
+                for(size_t k = 1; k < kMaxPeaks; ++k)
+                    if(peaks[k].mag < peaks[at].mag)
+                        at = k;
+                if(peaks[at].mag >= b)
+                    continue;
+            }
+            // Hann main lobe: with r = larger neighbour / peak a sine sits
+            // (2r − 1)/(r + 1) bins off centre. Exact, where the parabola over
+            // linear magnitudes was up to ~20 cents sharp or flat in the bass.
+            const float r     = (c > a ? c : a) / b;
+            float       delta = Clampf((2.f * r - 1.f) / (r + 1.f), 0.f, 0.5f);
+            if(a > c)
+                delta = -delta;
+            peaks[at].mag  = b;
+            peaks[at].freq = (static_cast<float>(i) + delta) * bin_hz;
+            peaks[at].rank = b;
+            peaks[at].slot = -1;
+            peaks[at].bin  = bin_hz;
         }
-        // Hann main lobe: with r = larger neighbour / peak a sine sits
-        // (2r − 1)/(r + 1) bins off centre. Exact, where the parabola over
-        // linear magnitudes was up to ~20 cents sharp or flat in the bass.
-        const float r     = (c > a ? c : a) / b;
-        float       delta = Clampf((2.f * r - 1.f) / (r + 1.f), 0.f, 0.5f);
-        if(a > c)
-            delta = -delta;
-        peaks[at].mag  = b;
-        peaks[at].freq = (static_cast<float>(i) + delta) * bin_hz_;
-        peaks[at].rank = b;
-        peaks[at].slot = -1;
-    }
+    };
+    if(bass)
+        scan(buf_.bass_smooth, 5, fine_end + 1, fine_hz);
+    scan(mags, main_beg, max_bin, bin_hz_);
 
     // 1) Continuity: every sounding slot claims its nearest peak.
     const float pitch      = PitchRatio();
-    const float min_sep_hz = 2.f * bin_hz_; // Hann main lobe
-    const float abs_match  = 0.75f * bin_hz_;
+    auto close = [](const Peak& a, const Peak& b) { // Hann main lobe
+        return std::fabs(a.freq - b.freq) < 2.f * (a.bin > b.bin ? a.bin : b.bin);
+    };
     for(size_t s = 0; s < prev_count_; ++s)
     {
         if(prev_targets_[s].amp < 1e-5f)
             continue;
         const float pref = prev_targets_[s].freq_hz;
-        float       best_d
-            = abs_match > 0.03f * pref ? abs_match : 0.03f * pref;
-        size_t best   = npeaks;
+        float       best_d = 1e9f;
+        size_t      best   = npeaks;
         for(size_t p = 0; p < npeaks; ++p)
         {
             if(peaks[p].slot >= 0)
                 continue;
-            const float d = std::fabs(peaks[p].freq * pitch - pref);
-            if(d < best_d)
+            const float d   = std::fabs(peaks[p].freq * pitch - pref);
+            const float tol = 0.75f * peaks[p].bin > 0.03f * pref ? 0.75f * peaks[p].bin
+                                                                  : 0.03f * pref;
+            if(d < tol && d < best_d)
             {
                 best_d = d;
                 best   = p;
@@ -872,7 +951,7 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
         peaks[best].rank = 0.f; // taken
         bool near = false;
         for(size_t k = 0; k < n_acc && !near; ++k)
-            near = std::fabs(peaks[best].freq - acc[k].freq) < min_sep_hz;
+            near = close(peaks[best], acc[k]);
         if(!near)
             acc[n_acc++] = peaks[best];
     }
@@ -916,7 +995,7 @@ void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
             continue;
         int hops = 1;
         for(size_t c = 0; c < n_cand_; ++c)
-            if(std::fabs(cand_[c].freq - acc[k].freq) < abs_match)
+            if(std::fabs(cand_[c].freq - acc[k].freq) < 0.75f * acc[k].bin)
             {
                 hops = cand_[c].hops + 1;
                 break;
@@ -1079,6 +1158,57 @@ void SpectraEngine::RunSmooth()
     }
 }
 
+void SpectraEngine::RunBassWindow()
+{
+    if(!BassOn())
+        return;
+    const uint32_t start = bass_write_ - static_cast<uint32_t>(kFftSize);
+    for(size_t i = 0; i < kFftSize; ++i)
+        fft_time_[i] = buf_.bass_ring[(start + static_cast<uint32_t>(i)) & (kBassRing - 1)]
+                       * buf_.window[i];
+}
+
+void SpectraEngine::RunBassMags()
+{
+    if(!BassOn())
+        return;
+    float mags[kBassBins];
+    mags[0] = 0.f;
+    arm_cmplx_mag_f32(&fft_freq_[2], &mags[1], static_cast<uint32_t>(kBassBins - 1));
+    ApplyUmbraAuroraRange(mags, 1, kBassBins, bin_hz_ / static_cast<float>(kBassDecim));
+    for(size_t i = 0; i < kBassBins; ++i)
+        buf_.bass_smooth[i] += 0.28f * (mags[i] - buf_.bass_smooth[i]);
+    bass_valid_ = true;
+}
+
+void SpectraEngine::RunBreath()
+{
+    // Noise floor per band: the quietest quarter of the bins. Partials only
+    // fill a few bins each, so they do not count; an attack or breath lifts
+    // all of them. fft_time_ is free between two transforms.
+    const float amount = 2.f * Clampf(params_.breath, 0.f, 1.f);
+    for(size_t b = 0; b < kBreathBands; ++b)
+    {
+        const size_t lo = breath_edge_[b];
+        const size_t n  = (breath_edge_[b + 1] < kBinCount ? breath_edge_[b + 1] : kBinCount) - lo;
+        float        sum = 1e-9f;
+        for(size_t i = 0; i < n; ++i)
+        {
+            fft_time_[i] = buf_.mags[lo + i];
+            sum += fft_time_[i];
+        }
+        std::nth_element(fft_time_, fft_time_ + n / 4, fft_time_ + n);
+        const float quiet = fft_time_[n / 4];
+        // In noise the quarter sits at 0.6 of the mean. Densely packed
+        // partials (chords) leave deeper valleys: count them out steeply.
+        float flat = quiet * static_cast<float>(n) / (0.6f * sum);
+        flat       = flat < 1.f ? flat * flat : 1.f;
+        const float g = quiet * flat * flat * breath_norm_[b] * amount;
+        float&      t = breath_target_[b];
+        t             = g > t ? g : t + 0.4f * (g - t);
+    }
+}
+
 void SpectraEngine::RunPick()
 {
     if(params_.rich)
@@ -1095,8 +1225,17 @@ void SpectraEngine::ProcessAnalysis()
     RunWindow();
     RunFft();
     RunMags();
-    ApplyUmbraAuroraRange(buf_.mags, 1, kBinCount);
+    if(params_.rich && params_.breath > 0.f)
+        RunBreath();
+    ApplyUmbraAuroraRange(buf_.mags, 1, kBinCount, bin_hz_);
     RunSmooth();
+    bass_valid_ = false;
+    if(BassOn() && bass_write_ >= kFftSize)
+    {
+        RunBassWindow();
+        RunFft();
+        RunBassMags();
+    }
     RunPick();
 }
 
@@ -1119,14 +1258,18 @@ void SpectraEngine::AnalysisSlice()
         case Stage::Mags:
             RunMags();
             shape_next_ = 1;
-            stage_      = Stage::Shape;
+            stage_      = params_.rich && params_.breath > 0.f ? Stage::Breath : Stage::Shape;
+            break;
+        case Stage::Breath:
+            RunBreath();
+            stage_ = Stage::Shape;
             break;
         case Stage::Shape:
         {
             size_t end = shape_next_ + kShapeSliceBins;
             if(end > kBinCount)
                 end = kBinCount;
-            ApplyUmbraAuroraRange(buf_.mags, shape_next_, end);
+            ApplyUmbraAuroraRange(buf_.mags, shape_next_, end, bin_hz_);
             shape_next_ = end;
             if(shape_next_ >= kBinCount)
                 stage_ = Stage::Smooth;
@@ -1134,6 +1277,19 @@ void SpectraEngine::AnalysisSlice()
         }
         case Stage::Smooth:
             RunSmooth();
+            bass_valid_ = false;
+            stage_      = BassOn() && bass_write_ >= kFftSize ? Stage::BassWindow : Stage::Pick;
+            break;
+        case Stage::BassWindow:
+            RunBassWindow();
+            stage_ = Stage::BassFft;
+            break;
+        case Stage::BassFft:
+            RunFft();
+            stage_ = Stage::BassMags;
+            break;
+        case Stage::BassMags:
+            RunBassMags();
             stage_ = Stage::Pick;
             break;
         case Stage::Pick:
@@ -1170,7 +1326,8 @@ void SpectraEngine::ConsumeTargets()
     {
         float freq = pending_targets_[i].freq_hz;
         float amp  = (i < active_partials_) ? pending_targets_[i].amp : 0.f;
-        if(drift > 0.001f && i < active_partials_ && amp > 1e-5f)
+        if(drift > 0.001f && i < active_partials_ && amp > 1e-5f
+           && !(params_.rich && params_.chorus))
         {
             if((i & 1u) == 0u)
                 freq *= detune_ratio;
@@ -1264,6 +1421,146 @@ void SpectraEngine::Process(float* out_l, float* out_r, size_t size)
     }
 }
 
+namespace
+{
+constexpr float kRichSineLevel = 0.6954f; // see ProcessRich
+
+// The wavefolder's curve (gain already applied) and its integral. Taking the
+// slope of the integral between two samples band-limits the folding. Valid
+// for |x| <= 3; the sine times the largest gain (3.5) stays below 2.5.
+inline float FoldCurve(float x)
+{
+    return x > 1.f ? 2.f - x : (x < -1.f ? -2.f - x : x);
+}
+inline float FoldIntegral(float x)
+{
+    const float a = std::fabs(x);
+    return a < 1.f ? 0.5f * (a * a - 1.f) : 2.f * a - 0.5f * a * a - 1.5f;
+}
+} // namespace
+
+void SpectraEngine::RenderClean(float& phase,
+                                float& fold_x,
+                                Voice  v,
+                                float* out_l,
+                                float* out_r,
+                                size_t size)
+{
+    const float morph    = waveshape_morph_;
+    const bool  do_saw   = morph < -0.02f;
+    const bool  do_fold  = morph > 0.02f;
+    const bool  clean    = params_.clean;
+    const float saw_amt  = do_saw ? -morph : 0.f;
+    const float fold_amt = do_fold ? morph : 0.f;
+    const float sa       = slew_amp_ > 0.f ? slew_amp_ : 0.001f;
+    const float sf       = slew_freq_ > 0.f ? slew_freq_ : 0.001f;
+    const float inc      = v.ratio * sample_rate_inv_;
+    float       ph       = phase;
+    float       fx       = fold_x;
+
+    for(size_t n = 0; n < size; ++n)
+    {
+        v.amp += sa * (v.amp1 - v.amp);
+        v.freq += sf * (v.freq1 - v.freq);
+        const float dt = v.freq * inc;
+        ph += dt;
+        if(ph >= 1.f)
+            ph -= 1.f;
+
+        const float x  = ph < 0.5f ? 4.f * ph - 1.f : 3.f - 4.f * ph;
+        const float x2 = x * x;
+        const float sine
+            = kRichSineLevel * x * (1.5706268f + x2 * (-0.6432292f + x2 * 0.0727102f));
+        float s = sine;
+        if(do_saw)
+        {
+            float saw = 2.f * ph - 1.f;
+            if(clean) // PolyBLEP
+            {
+                if(ph < dt)
+                {
+                    const float t = ph / dt;
+                    saw -= t + t - t * t - 1.f;
+                }
+                else if(ph > 1.f - dt)
+                {
+                    const float t = (ph - 1.f) / dt;
+                    saw -= t * t + t + t + 1.f;
+                }
+            }
+            s = Lerp(sine, saw, saw_amt);
+        }
+        else if(do_fold)
+        {
+            float f;
+            if(clean)
+            {
+                const float in = sine * fold_gain_;
+                const float d  = in - fx;
+                f              = std::fabs(d) > 2e-3f
+                                     ? (FoldIntegral(in) - FoldIntegral(fx)) / d
+                                     : FoldCurve(0.5f * (in + fx));
+                fx             = in;
+            }
+            else
+                f = folder_.Process(sine);
+            s = Lerp(sine, f, fold_amt);
+        }
+        s *= v.amp * v.level;
+        out_l[n] += s * v.gl;
+        out_r[n] += s * v.gr;
+    }
+    phase  = ph;
+    fold_x = fx;
+}
+
+void SpectraEngine::AddBreath(float* out_l, float* out_r, size_t size)
+{
+    const bool on   = params_.breath > 0.f;
+    bool       loud = false;
+    for(size_t b = 0; b < kBreathBands; ++b)
+    {
+        if(!on)
+            breath_target_[b] = 0.f;
+        loud = loud || breath_target_[b] > 1e-5f || breath_gain_[b] > 1e-5f;
+    }
+    if(!loud)
+        return;
+
+    const float w    = 0.8f * width_smooth_;
+    const float norm = 1.f / std::sqrt(1.f + w * w);
+    const float cl   = std::sqrt(1.f - 0.9f * center_smooth_ * width_smooth_);
+    const float cr   = std::sqrt(1.f + 0.9f * center_smooth_ * width_smooth_);
+    float       k    = static_cast<float>(size) * sample_rate_inv_ * 200.f; // 5 ms
+    if(k > 1.f)
+        k = 1.f;
+    float step[kBreathBands];
+    for(size_t b = 0; b < kBreathBands; ++b)
+        step[b] = k * (breath_target_[b] - breath_gain_[b]) / static_cast<float>(size);
+
+    uint32_t r = breath_rng_;
+    for(size_t n = 0; n < size; ++n)
+    {
+        r ^= r << 13;
+        r ^= r >> 17;
+        r ^= r << 5;
+        const float mid  = static_cast<float>(static_cast<int32_t>(r)) * (1.f / 2147483648.f);
+        const float side = w * static_cast<float>(static_cast<int32_t>(r * 0x9E3779B1u)) * (1.f / 2147483648.f);
+        const float nl   = (mid + side) * norm;
+        const float nr   = (mid - side) * norm;
+        float       l = 0.f, q = 0.f;
+        for(size_t b = 0; b < kBreathBands; ++b)
+        {
+            breath_gain_[b] += step[b];
+            l += breath_bp_[0][b].Process(nl) * breath_gain_[b];
+            q += breath_bp_[1][b].Process(nr) * breath_gain_[b];
+        }
+        out_l[n] += l * cl;
+        out_r[n] += q * cr;
+    }
+    breath_rng_ = r;
+}
+
 void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
 {
     // Side of each slot: golden-ratio sequence, so any few neighbours are
@@ -1275,7 +1572,7 @@ void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
         -0.414f, -0.910f, 0.593f, -0.603f, 0.900f, 0.403f, -0.793f, 0.710f};
     // Level of classic's sine approximation (its fundamental), so the switch
     // changes the colour and not the loudness.
-    constexpr float kSineLevel = 0.6954f;
+    constexpr float kSineLevel = kRichSineLevel;
 
     const float morph    = waveshape_morph_;
     const bool  do_saw   = morph < -0.02f;
@@ -1288,6 +1585,16 @@ void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
     const float width_a = static_cast<float>(size) * sample_rate_inv_ * 20.f;
     width_smooth_ += (width_a < 1.f ? width_a : 1.f)
                      * (Clampf(params_.width, 0.f, 1.f) - width_smooth_);
+    center_smooth_ += (width_a < 1.f ? width_a : 1.f)
+                      * (Clampf(params_.center, -1.f, 1.f) - center_smooth_);
+    const float spread = params_.spread;
+
+    // Chorus: the second oscillator fades in over the first tenth of
+    // Ensemble; both keep the level of one.
+    const float ens    = Clampf(params_.ensemble, 0.f, 1.f);
+    const bool  chorus = params_.chorus && ens > 0.f;
+    const float second = chorus ? (ens < 0.1f ? ens * 10.f : 1.f) : 0.f;
+    const float pair   = 1.f / std::sqrt(1.f + second * second);
 
     for(size_t n = 0; n < size; ++n)
         out_l[n] = out_r[n] = 0.f;
@@ -1307,7 +1614,42 @@ void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
 
         // Bass stays in the middle, the width opens towards 1 kHz.
         const float open = freq > 120.f ? 1.f - 120.f / freq : 0.f;
-        const float side = kSide[i] * width_smooth_ * open;
+        const float side = Clampf((kSide[i] * spread + center_smooth_) * width_smooth_ * open,
+                                  -0.985f, 0.985f);
+        if(chorus || params_.clean)
+        {
+            Voice v = {amp, amp1, freq, freq1, 1.f, pair, std::sqrt(1.f - side), std::sqrt(1.f + side)};
+            if(!chorus)
+                RenderClean(phase_[i], fold_x_[0][i], v, out_l, out_r, size);
+            else
+            {
+                // Beats of about 1 Hz in the bass and 5 Hz in the treble at
+                // full Ensemble, a little different for every partial.
+                const float d = ens * 0.014f * 300.f / (300.f + freq)
+                                * (0.6f + 0.4f * std::fabs(kSide[i]));
+                const float pan = 0.8f * width_smooth_ * open * second;
+                const float a   = Clampf(side - pan, -0.985f, 0.985f);
+                const float b   = Clampf(side + pan, -0.985f, 0.985f);
+                v.ratio = 1.f + d;
+                v.gl    = std::sqrt(1.f - a);
+                v.gr    = std::sqrt(1.f + a);
+                RenderClean(phase_[i], fold_x_[0][i], v, out_l, out_r, size);
+                v.ratio = 1.f - d;
+                v.level = pair * second;
+                v.gl    = std::sqrt(1.f - b);
+                v.gr    = std::sqrt(1.f + b);
+                RenderClean(phase2_[i], fold_x_[1][i], v, out_l, out_r, size);
+            }
+            for(size_t n = 0; n < size; ++n)
+            {
+                amp += sa * (amp1 - amp);
+                freq += sf * (freq1 - freq);
+            }
+            osc_amp_[i]   = amp;
+            osc_freq_[i]  = freq;
+            phase_inc_[i] = freq * sample_rate_inv_;
+            continue;
+        }
         const float gl   = std::sqrt(1.f - side);
         const float gr   = std::sqrt(1.f + side);
 
@@ -1340,6 +1682,8 @@ void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
         phase_inc_[i] = freq * sample_rate_inv_;
         phase_[i]     = ph;
     }
+
+    AddBreath(out_l, out_r, size);
 
     for(size_t n = 0; n < size; ++n)
     {

@@ -46,7 +46,15 @@ class SpectraEngine
         float* mags;
         float* mag_smooth;
         float* input_ring;
+        // Optional, for SpectraParamValues::bass (null = not available):
+        // kInputRing / 2 and kBassBins floats.
+        float* bass_ring   = nullptr;
+        float* bass_smooth = nullptr;
     };
+    // Bass analysis: input ÷ 4, same FFT → 5.9 Hz bins, 171 ms window.
+    static constexpr size_t kBassDecim = 4;
+    static constexpr size_t kBassRing  = kInputRing / 2;
+    static constexpr size_t kBassBins  = 96;
 
     void Init(float sample_rate, const Buffers& buffers);
 
@@ -65,7 +73,9 @@ class SpectraEngine
     // Audio-thread variant of ProcessAnalysis: advances one analysis hop by
     // one slice (window, FFT, magnitudes, 4 × Umbra/Aurora, smoothing, peak
     // pick). Nine calls complete a hop; a hop arrives every kHopSize samples.
+    // Breath adds one slice, bass detail three.
     void AnalysisSlice();
+    bool AnalysisIdle() const { return stage_ == Stage::Idle; }
 
   private:
     struct PartialTarget
@@ -82,8 +92,12 @@ class SpectraEngine
         Window,
         Fft,
         Mags,
+        Breath,
         Shape,
         Smooth,
+        BassWindow,
+        BassFft,
+        BassMags,
         Pick,
     };
 
@@ -94,18 +108,29 @@ class SpectraEngine
     void  RunMags();
     void  RunSmooth();
     void  RunPick();
+    void  RunBreath();
+    void  RunBassWindow();
+    void  RunBassMags();
+    bool  BassOn() const { return params_.rich && params_.bass && buf_.bass_ring && buf_.bass_smooth; }
 
     void  BuildWindow();
     // Umbra/Aurora: Prepare reads the frame-wide values (macro, peak, formant
     // centres); ApplyRange shapes bins [begin, end).
     void  PrepareUmbraAurora(const float* mags, size_t bins, float f0_hz);
-    void  ApplyUmbraAuroraRange(float* mags, size_t begin, size_t end) const;
+    void  ApplyUmbraAuroraRange(float* mags, size_t begin, size_t end, float bin_hz) const;
     void  PickPartials(const float* mags, size_t bins);
     // Rich mode: own pick (many quiet partials, births need persistence) and
     // own oscillator loop. Slots and targets are shared with classic, so the
     // mode can be switched while playing.
     void  PickPartialsRich(const float* mags, size_t bins);
     void  ProcessRich(float* out_l, float* out_r, size_t size);
+    // One oscillator with band-limited waves; amp/freq slew inside.
+    struct Voice
+    {
+        float amp, amp1, freq, freq1, ratio, level, gl, gr;
+    };
+    void  RenderClean(float& phase, float& fold_x, Voice v, float* out_l, float* out_r, size_t size);
+    void  AddBreath(float* out_l, float* out_r, size_t size);
     void  PublishTargets();
     void  ConsumeTargets();
     float PitchRatio() const;
@@ -178,6 +203,37 @@ class SpectraEngine
     Candidate           cand_[kMaxPartials];
     size_t              n_cand_;
     float               width_smooth_;
+    float               center_smooth_;
+    // Chorus: second oscillator per partial. fold_x_: last wavefolder input.
+    float               phase2_[kMaxPartials];
+    float               fold_x_[2][kMaxPartials];
+
+    // Bass analysis (÷ 4): anti-alias filter, write position, samples valid.
+    struct Biquad
+    {
+        float b0, b1, b2, a1, a2, z1, z2;
+        float Process(float x)
+        {
+            const float y = b0 * x + z1;
+            z1            = b1 * x - a1 * y + z2;
+            z2            = b2 * x - a2 * y;
+            return y;
+        }
+    };
+    Biquad   bass_lp_[2];
+    uint32_t bass_write_;
+    uint32_t bass_phase_;
+    bool     bass_valid_;
+
+    // Breath: noise through a bank of bands whose gains follow the noise
+    // floor between the partials.
+    static constexpr size_t kBreathBands = 8;
+    Biquad   breath_bp_[2][kBreathBands];
+    size_t   breath_edge_[kBreathBands + 1];
+    float    breath_norm_[kBreathBands];
+    float    breath_target_[kBreathBands];
+    float    breath_gain_[kBreathBands];
+    uint32_t breath_rng_;
     float               slew_amp_;
     float               slew_freq_;
     size_t              active_partials_;
