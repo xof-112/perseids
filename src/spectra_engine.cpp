@@ -117,6 +117,8 @@ void SpectraEngine::Init(float sample_rate, const Buffers& buffers)
     active_partials_   = 0;
     waveshape_morph_   = 0.f;
     fold_gain_         = 1.f;
+    n_cand_            = 0;
+    width_smooth_      = 0.f;
 
     std::memset(buf_.input_ring, 0, kInputRing * sizeof(float));
     std::memset(fft_time_, 0, sizeof(fft_time_));
@@ -293,7 +295,8 @@ void SpectraEngine::PickPartials(const float* mags, size_t bins)
         {
             analysis_targets_[i].freq_hz
                 = (i < prev_count_) ? prev_targets_[i].freq_hz : 110.f;
-            analysis_targets_[i].amp = 0.f;
+            analysis_targets_[i].amp  = 0.f;
+            analysis_targets_[i].born = false;
         }
         return;
     }
@@ -623,6 +626,7 @@ void SpectraEngine::PickPartials(const float* mags, size_t bins)
     {
         out[i].freq_hz = 110.f;
         out[i].amp     = 0.f;
+        out[i].born    = false;
     }
 
     for(size_t s = 0; s < prev_count_ && s < kMaxPartials; ++s)
@@ -726,6 +730,248 @@ void SpectraEngine::PickPartials(const float* mags, size_t bins)
     analysis_count_ = active;
     for(size_t i = 0; i < kMaxPartials; ++i)
         analysis_targets_[i] = out[i];
+}
+
+void SpectraEngine::PickPartialsRich(const float* mags, size_t bins)
+{
+    const size_t want = static_cast<size_t>(
+        Clampf(params_.partials + 0.5f,
+               static_cast<float>(kMinPartials),
+               static_cast<float>(kMaxPartials)));
+    const size_t max_bin = static_cast<size_t>(
+        Clampf(12000.f / bin_hz_, 2.f, static_cast<float>(bins - 2)));
+
+    constexpr float kSilenceMag = 0.08f * kMagScale; // as classic
+    constexpr float kAbsFloor   = 0.15f * kMagScale;
+    // A sounding partial may fall to −34 dB below the strongest peak; a new
+    // one needs −28 dB and must be there for kBirthHops frames (~85 ms).
+    // Strong peaks (−8 dB, classic's birth rule) start at once.
+    constexpr float  kKeepRel   = 0.020f;
+    constexpr float  kBirthRel  = 0.040f;
+    constexpr float  kStrongRel = 0.4f;
+    constexpr int    kBirthHops = 4;
+    constexpr float  kKeepBonus = 4.f; // +12 dB for partials already sounding
+    constexpr float  kLinger    = 0.9f; // per hop, without a peak
+    constexpr size_t kMaxPeaks  = 64;
+
+    PartialTarget out[kMaxPartials];
+    for(size_t s = 0; s < kMaxPartials; ++s)
+    {
+        out[s].freq_hz = s < prev_count_ ? prev_targets_[s].freq_hz : 110.f;
+        out[s].amp     = 0.f;
+        out[s].born    = false;
+    }
+
+    float max_mag = 0.f;
+    for(size_t i = 2; i < max_bin; ++i)
+        if(mags[i] > max_mag)
+            max_mag = mags[i];
+
+    if(max_mag < kSilenceMag)
+    {
+        mag_smooth_valid_ = false;
+        f0_smooth_valid_  = false;
+        n_cand_           = 0;
+        analysis_count_   = prev_count_;
+        for(size_t s = 0; s < kMaxPartials; ++s)
+            analysis_targets_[s] = out[s];
+        return;
+    }
+
+    struct Peak
+    {
+        float mag;
+        float freq;
+        float rank;
+        int   slot; // sounding slot it continues, −1 = new
+    };
+    Peak   peaks[kMaxPeaks];
+    size_t npeaks = 0;
+
+    const float floor_mag
+        = max_mag * kKeepRel > kAbsFloor ? max_mag * kKeepRel : kAbsFloor;
+    for(size_t i = 2; i < max_bin; ++i)
+    {
+        const float a = mags[i - 1];
+        const float b = mags[i];
+        const float c = mags[i + 1];
+        if(!(b > a && b > c && b > floor_mag))
+            continue;
+        size_t at = npeaks;
+        if(npeaks < kMaxPeaks)
+            ++npeaks;
+        else
+        {
+            // Full (noise): the quietest one makes room.
+            at = 0;
+            for(size_t k = 1; k < kMaxPeaks; ++k)
+                if(peaks[k].mag < peaks[at].mag)
+                    at = k;
+            if(peaks[at].mag >= b)
+                continue;
+        }
+        // Hann main lobe: with r = larger neighbour / peak a sine sits
+        // (2r − 1)/(r + 1) bins off centre. Exact, where the parabola over
+        // linear magnitudes was up to ~20 cents sharp or flat in the bass.
+        const float r     = (c > a ? c : a) / b;
+        float       delta = Clampf((2.f * r - 1.f) / (r + 1.f), 0.f, 0.5f);
+        if(a > c)
+            delta = -delta;
+        peaks[at].mag  = b;
+        peaks[at].freq = (static_cast<float>(i) + delta) * bin_hz_;
+        peaks[at].rank = b;
+        peaks[at].slot = -1;
+    }
+
+    // 1) Continuity: every sounding slot claims its nearest peak.
+    const float pitch      = PitchRatio();
+    const float min_sep_hz = 2.f * bin_hz_; // Hann main lobe
+    const float abs_match  = 0.75f * bin_hz_;
+    for(size_t s = 0; s < prev_count_; ++s)
+    {
+        if(prev_targets_[s].amp < 1e-5f)
+            continue;
+        const float pref = prev_targets_[s].freq_hz;
+        float       best_d
+            = abs_match > 0.03f * pref ? abs_match : 0.03f * pref;
+        size_t best   = npeaks;
+        for(size_t p = 0; p < npeaks; ++p)
+        {
+            if(peaks[p].slot >= 0)
+                continue;
+            const float d = std::fabs(peaks[p].freq * pitch - pref);
+            if(d < best_d)
+            {
+                best_d = d;
+                best   = p;
+            }
+        }
+        if(best < npeaks)
+        {
+            peaks[best].slot = static_cast<int>(s);
+            peaks[best].rank = peaks[best].mag * kKeepBonus;
+        }
+    }
+
+    // 2) The `want` strongest peaks, sounding ones preferred. A new loud note
+    // therefore always gets in, whatever quiet partials fill the bank.
+    Peak   acc[kMaxPartials];
+    size_t n_acc = 0;
+    while(n_acc < want)
+    {
+        size_t best = npeaks;
+        float  rank = 0.f;
+        for(size_t p = 0; p < npeaks; ++p)
+            if(peaks[p].rank > rank)
+            {
+                rank = peaks[p].rank;
+                best = p;
+            }
+        if(best >= npeaks)
+            break;
+        peaks[best].rank = 0.f; // taken
+        bool near = false;
+        for(size_t k = 0; k < n_acc && !near; ++k)
+            near = std::fabs(peaks[best].freq - acc[k].freq) < min_sep_hz;
+        if(!near)
+            acc[n_acc++] = peaks[best];
+    }
+
+    const float scale = MagToAmp();
+    // Classic turns quiet partials down once more (up to −9 dB); here they
+    // keep their measured level, otherwise the added ones stay inaudible.
+    auto amp_of = [scale](float mag, float out_hz) -> float {
+        return mag * scale * LoudnessWeight(out_hz);
+    };
+
+    // 3) Sounding partials follow their peak; without one they fade out over
+    // a few hops instead of being cut (beat nulls).
+    bool held[kMaxPartials] = {};
+    for(size_t k = 0; k < n_acc; ++k)
+    {
+        if(acc[k].slot < 0)
+            continue;
+        const size_t s   = static_cast<size_t>(acc[k].slot);
+        const float  tgt = Clampf(acc[k].freq * pitch, 20.f, 16000.f);
+        const float  ref = prev_targets_[s].freq_hz;
+        held[s]          = true;
+        out[s].freq_hz   = ref + (tgt - ref) * 0.4f;
+        out[s].amp       = amp_of(acc[k].mag, out[s].freq_hz);
+    }
+    for(size_t s = 0; s < prev_count_; ++s)
+    {
+        if(held[s])
+            continue;
+        out[s].amp = prev_targets_[s].amp * kLinger;
+        if(out[s].amp < 1e-4f)
+            out[s].amp = 0.f;
+    }
+
+    // 4) Births.
+    Candidate next[kMaxPartials];
+    size_t    n_next = 0;
+    for(size_t k = 0; k < n_acc; ++k)
+    {
+        if(acc[k].slot >= 0 || acc[k].mag < max_mag * kBirthRel)
+            continue;
+        int hops = 1;
+        for(size_t c = 0; c < n_cand_; ++c)
+            if(std::fabs(cand_[c].freq - acc[k].freq) < abs_match)
+            {
+                hops = cand_[c].hops + 1;
+                break;
+            }
+        if(hops < kBirthHops && acc[k].mag < max_mag * kStrongRel)
+        {
+            next[n_next].freq = acc[k].freq;
+            next[n_next].hops = hops;
+            ++n_next;
+            continue;
+        }
+        // Only a slot that has faded out — a quiet partial waits for one, a
+        // clearly louder one (+12 dB) may take the quietest still fading.
+        // Without that margin noise swaps partials all the time.
+        size_t slot = kMaxPartials;
+        float  low  = 1e9f;
+        for(size_t s = 0; s < kMaxPartials; ++s)
+        {
+            if(held[s])
+                continue;
+            const float level = out[s].amp + (s < prev_count_ ? prev_targets_[s].amp : 0.f);
+            if(level < low)
+            {
+                low  = level;
+                slot = s;
+            }
+        }
+        if(slot >= kMaxPartials)
+            break;
+        const float out_hz = Clampf(acc[k].freq * pitch, 20.f, 16000.f);
+        const float amp    = amp_of(acc[k].mag, out_hz);
+        if(low > 2e-3f && amp < 4.f * low)
+        {
+            next[n_next].freq = acc[k].freq;
+            next[n_next].hops = hops;
+            ++n_next;
+            continue;
+        }
+        held[slot]        = true;
+        out[slot].born    = true;
+        out[slot].freq_hz = out_hz;
+        out[slot].amp     = amp;
+    }
+    n_cand_ = n_next;
+    for(size_t c = 0; c < n_next; ++c)
+        cand_[c] = next[c];
+
+    size_t active = 0;
+    for(size_t s = 0; s < kMaxPartials; ++s)
+    {
+        if(out[s].amp > 1e-5f)
+            active = s + 1;
+        analysis_targets_[s] = out[s];
+    }
+    analysis_count_ = active;
 }
 
 void SpectraEngine::PublishTargets()
@@ -835,7 +1081,10 @@ void SpectraEngine::RunSmooth()
 
 void SpectraEngine::RunPick()
 {
-    PickPartials(buf_.mag_smooth, kBinCount);
+    if(params_.rich)
+        PickPartialsRich(buf_.mag_smooth, kBinCount);
+    else
+        PickPartials(buf_.mag_smooth, kBinCount);
     PublishTargets();
 }
 
@@ -939,7 +1188,7 @@ void SpectraEngine::ConsumeTargets()
         const float cur = osc_freq_[i];
         const float rel
             = (cur > 1.f) ? (std::fabs(target_freq_[i] - cur) / cur) : 1.f;
-        if(osc_amp_[i] < 1e-3f || rel > 0.25f)
+        if(osc_amp_[i] < 1e-3f || rel > 0.25f || pending_targets_[i].born)
         {
             osc_freq_[i]  = target_freq_[i];
             phase_inc_[i] = osc_freq_[i] * sample_rate_inv_;
@@ -954,6 +1203,12 @@ void SpectraEngine::Process(float* out_l, float* out_r, size_t size)
     waveshape_morph_ = BipolarNorm(params_.waveshape, -1.f, 1.f);
     fold_gain_       = 1.f + std::fabs(waveshape_morph_) * 2.5f;
     folder_.SetGain(fold_gain_);
+
+    if(params_.rich)
+    {
+        ProcessRich(out_l, out_r, size);
+        return;
+    }
 
     const size_t n_act    = active_partials_;
     const float  morph    = waveshape_morph_;
@@ -1006,6 +1261,90 @@ void SpectraEngine::Process(float* out_l, float* out_r, size_t size)
         mix      = std::tanh(mix);
         out_l[n] = mix;
         out_r[n] = mix;
+    }
+}
+
+void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
+{
+    // Side of each slot: golden-ratio sequence, so any few neighbours are
+    // spread evenly between left and right, none of them dead centre.
+    static constexpr float kSide[kMaxPartials] = {
+        0.503f, -0.693f, 0.810f, -0.386f, -0.883f, 0.620f, -0.576f, 0.927f,
+        0.431f, -0.765f, 0.738f, -0.459f, -0.955f, 0.548f, -0.648f, 0.855f,
+        0.358f, -0.838f, 0.665f, -0.531f, 0.972f, 0.475f, -0.721f, 0.782f,
+        -0.414f, -0.910f, 0.593f, -0.603f, 0.900f, 0.403f, -0.793f, 0.710f};
+    // Level of classic's sine approximation (its fundamental), so the switch
+    // changes the colour and not the loudness.
+    constexpr float kSineLevel = 0.6954f;
+
+    const float morph    = waveshape_morph_;
+    const bool  do_saw   = morph < -0.02f;
+    const bool  do_fold  = morph > 0.02f;
+    const float saw_amt  = do_saw ? -morph : 0.f;
+    const float fold_amt = do_fold ? morph : 0.f;
+    const float sa       = slew_amp_ > 0.f ? slew_amp_ : 0.001f;
+    const float sf       = slew_freq_ > 0.f ? slew_freq_ : 0.001f;
+
+    const float width_a = static_cast<float>(size) * sample_rate_inv_ * 20.f;
+    width_smooth_ += (width_a < 1.f ? width_a : 1.f)
+                     * (Clampf(params_.width, 0.f, 1.f) - width_smooth_);
+
+    for(size_t n = 0; n < size; ++n)
+        out_l[n] = out_r[n] = 0.f;
+
+    for(size_t i = 0; i < kMaxPartials; ++i)
+    {
+        const float amp1  = i < active_partials_ ? target_amp_[i] : 0.f;
+        float       amp   = osc_amp_[i];
+        if(amp < 1e-4f && amp1 < 1e-4f)
+        {
+            osc_amp_[i] = 0.f; // silent slot costs nothing
+            continue;
+        }
+        float       freq  = osc_freq_[i];
+        float       ph    = phase_[i];
+        const float freq1 = target_freq_[i];
+
+        // Bass stays in the middle, the width opens towards 1 kHz.
+        const float open = freq > 120.f ? 1.f - 120.f / freq : 0.f;
+        const float side = kSide[i] * width_smooth_ * open;
+        const float gl   = std::sqrt(1.f - side);
+        const float gr   = std::sqrt(1.f + side);
+
+        for(size_t n = 0; n < size; ++n)
+        {
+            amp += sa * (amp1 - amp);
+            freq += sf * (freq1 - freq);
+            ph += freq * sample_rate_inv_;
+            if(ph >= 1.f)
+                ph -= 1.f;
+
+            // sin(π/2·x) on a triangle, 5th order: smooth at the peaks,
+            // harmonics below −85 dB (classic: 4 % distortion).
+            const float x  = ph < 0.5f ? 4.f * ph - 1.f : 3.f - 4.f * ph;
+            const float x2 = x * x;
+            const float sine
+                = kSineLevel * x * (1.5706268f + x2 * (-0.6432292f + x2 * 0.0727102f));
+            float s = sine;
+            if(do_saw)
+                s = Lerp(sine, 2.f * ph - 1.f, saw_amt);
+            else if(do_fold)
+                s = Lerp(sine, folder_.Process(sine), fold_amt);
+            s *= amp;
+            out_l[n] += s * gl;
+            out_r[n] += s * gr;
+        }
+
+        osc_amp_[i]   = amp;
+        osc_freq_[i]  = freq;
+        phase_inc_[i] = freq * sample_rate_inv_;
+        phase_[i]     = ph;
+    }
+
+    for(size_t n = 0; n < size; ++n)
+    {
+        out_l[n] = std::tanh(out_l[n]);
+        out_r[n] = std::tanh(out_r[n]);
     }
 }
 

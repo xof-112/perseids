@@ -56,6 +56,7 @@ class SpectraEngine
     void PushInput(const float* samples, size_t size);
 
     // Audio thread — oscillator bank only (must stay within block budget).
+    // Classic is mono (out_l == out_r allowed); rich needs two buffers.
     void Process(float* out_l, float* out_r, size_t size);
 
     // Main loop — at most one FFT hop per call; drops backlog if behind.
@@ -71,6 +72,8 @@ class SpectraEngine
     {
         float freq_hz;
         float amp;
+        // Rich: the slot starts a new partial this frame — jump, never glide.
+        bool  born;
     };
 
     enum class Stage : uint8_t
@@ -98,6 +101,11 @@ class SpectraEngine
     void  PrepareUmbraAurora(const float* mags, size_t bins, float f0_hz);
     void  ApplyUmbraAuroraRange(float* mags, size_t begin, size_t end) const;
     void  PickPartials(const float* mags, size_t bins);
+    // Rich mode: own pick (many quiet partials, births need persistence) and
+    // own oscillator loop. Slots and targets are shared with classic, so the
+    // mode can be switched while playing.
+    void  PickPartialsRich(const float* mags, size_t bins);
+    void  ProcessRich(float* out_l, float* out_r, size_t size);
     void  PublishTargets();
     void  ConsumeTargets();
     float PitchRatio() const;
@@ -161,6 +169,15 @@ class SpectraEngine
     float               phase_inc_[kMaxPartials];
     // Continuous exp slew toward targets (no per-hop ramp restart — those
     // made a ~50 Hz AM staircase that read as level-proportional crackle).
+    // Rich mode: peaks waiting to be born (must persist for a few hops).
+    struct Candidate
+    {
+        float freq;
+        int   hops;
+    };
+    Candidate           cand_[kMaxPartials];
+    size_t              n_cand_;
+    float               width_smooth_;
     float               slew_amp_;
     float               slew_freq_;
     size_t              active_partials_;

@@ -96,6 +96,9 @@ class SwarmEngine
     Grain  grains_[kMaxGrains];
     float  scan_pos_[kTrailCount];
     float  spawn_phase_;
+    // Next Trail to spawn from. Must outlive the block: spawns are further
+    // apart than a block is long, so a local counter always picked Trail 1.
+    size_t spawn_trail_;
     uint32_t rng_;
 
     // Double-buffered envelope table: the main loop fills the back buffer and

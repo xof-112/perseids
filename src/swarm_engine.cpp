@@ -62,6 +62,7 @@ void SwarmEngine::Init(float sample_rate, const CaptureEngine* capture)
     sample_rate_inv_ = 1.f / sample_rate_;
     params_          = SwarmParamValues{};
     spawn_phase_     = 0.f;
+    spawn_trail_     = 0;
     rng_             = 0xA5A5u;
     slew_l_ = slew_r_ = 0.f;
     hold_l_ = hold_r_ = 0.f;
@@ -402,7 +403,6 @@ void SwarmEngine::Process(float* out_l, float* out_r, size_t size)
         g.eff_r        = pr * pn;
     }
 
-    size_t rr = 0;
     for(size_t n = 0; n < size; ++n)
     {
         // Advance scan heads (freeze when scan≈0).
@@ -425,11 +425,11 @@ void SwarmEngine::Process(float* out_l, float* out_r, size_t size)
             // Round-robin among playable trails.
             for(size_t tries = 0; tries < kTrailCount; ++tries)
             {
-                const size_t t = (rr + tries) % kTrailCount;
+                const size_t t = (spawn_trail_ + tries) % kTrailCount;
                 if(play_f[t] >= 32.f && tgain[t] > 1e-4f)
                 {
                     SpawnGrain(t, play_f[t], dur_n, pitch, cap);
-                    rr = (t + 1) % kTrailCount;
+                    spawn_trail_ = (t + 1) % kTrailCount;
                     break;
                 }
             }

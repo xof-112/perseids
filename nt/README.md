@@ -48,7 +48,7 @@ Alle Regler sind normale NT-Parameter, also per CV oder MIDI steuerbar.
 | Trails | Count 1–5 · Threshold % · Cont. Rec · Overwrite · Capture · Play · Clear trails (bestätigen; auch per Gate) |
 | Time | Buffer 0,1–30 s (Obergrenze = *Trail seconds*) · Hold 0–30 s / INF (wirkt sofort auf laufende Trails) · Fade in · Fade out (0–5 s) |
 | Engines | Blend % · Dry/Wet % · Level match Off/On (On) · Match speed Slow/Medium/Fast (Medium) · Pitch Spectra ±24 HT · Pitch Swarm ±24 HT · Output level −24…+24 dB |
-| Spectra | Partials 4–32 · Waveshape (Saw ← 0 → Fold) · Umbra/Aurora · Ensemble |
+| Spectra | Partials 4–32 · Waveshape (Saw ← 0 → Fold) · Umbra/Aurora · Ensemble · Spectra mode Classic/Rich (Classic) · Spectra width % (60, nur Rich) |
 | Swarm | Size · Spread · Scan · Scatter · Atmosphere · Direction (Fwd/Rev/Rnd) |
 | Resonator | Reso mix (25 %) · Reso decay · Reso damping · Reso spread · Reso pitch ±12 HT · Reso quantize · Reso scale (Major/Minor/Pentatonic) · Reso tuning (Equal/Just) · Reso V/Oct in |
 | Mixer | Level 1–5 · Lock 1–5 · Solo 1–5 |
@@ -181,11 +181,23 @@ Die Version steht im Display neben „PERSEIDS“ und in der Algorithmus-Beschre
 | 0.30 | (30.12.2026, ohne Clock-Seite) Lädt am disting NT: Funktionen, die der NT nicht kennt, sind ersetzt; „REC n“ auf hellem Grund ist lesbar |
 | 0.31 | (ohne Clock-Seite) Nur noch 18,5 statt 50 KB schneller Codespeicher: `hot_code.txt` nennt den Code, der schnell bleiben muss, `place_dram.py` legt den Rest ins DRAM. Klang bitgleich |
 | 0.32 | Clock-Seite nach dem Handbuch neu geschrieben, zusammen mit 0.31. Neue Parameter am Ende der Liste; *Mod sync* zählt weiter Clock-Pulse, Klang bitgleich. VCV-Modul 2.0.32: großes Panel mit 12 zuweisbaren Reglern und acht Werkspresets wiederhergestellt |
+| 0.33 | *Spectra mode* **Rich** neben **Classic** (ab Werk Classic, bitgleich zu v0.32) und *Spectra width*; Swarm spielt jetzt alle Trails (vorher fast nur den ersten hörbaren). Level match bei der Pad-Prüfung +1,6 statt +1,2 dB, Prüfgrenze deshalb 2 statt 1,5 dB |
+
+## Spectra: Classic und Rich
+
+**Classic** ist Spectra wie bis v0.32. **Rich** benutzt dieselbe FFT, aber eine eigene Auswahl und eine eigene Oszillatorbank:
+
+- **Leise Teiltöne:** bleiben bis −34 dB unter dem stärksten (Classic −12 dB) und behalten ihren gemessenen Pegel. Neue Teiltöne müssen über −28 dB liegen und vier Hops (rund 85 ms) bestehen, sehr laute (über −8 dB) klingen sofort. Klingende haben 12 dB Vorsprung; fehlt ihr Peak, klingen sie aus. Ein Platz wird erst neu vergeben, wenn er verklungen ist oder der neue Teilton 12 dB lauter ist. So bleibt Spectra ruhig (ARCHITECTURE 4.1 „must sound still“).
+- **Stimmung:** Peak-Lage aus dem Hann-Fenster berechnet; 110 Hz liegen unter 1 Cent daneben (Classic rund 19).
+- **Sinus:** Klirr 0,01 % statt 4,4 %.
+- **Stereo:** *Spectra width* verteilt die Teiltöne; unter 120 Hz bleibt alles in der Mitte.
+
+In der Firmware bleibt `SpectraParamValues::rich` auf `false`, Spectra klingt dort wie bisher. Die Swarm-Korrektur gilt auch für den Daisy.
 
 ## Stand
 
 - Nativ getestet (über 110 Prüfungen je Fassung, NT- und nt_emu-Fassung), DLL unter Wine mit einem nt_emu-artigen Host geladen und gespielt.
-- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.32 dort noch nicht gemessen.
+- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.32 und v0.33 dort noch nicht gemessen.
 - Firmware: Umbau der Engines bitgleich (Golden-Test vor/nach, 40 s Audio), Firmware-Link mit libDaisy geprüft.
 
 ## Offene Fragen

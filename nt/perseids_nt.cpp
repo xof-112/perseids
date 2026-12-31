@@ -164,6 +164,10 @@ enum
     kParamResetIn,
     kParamResync, // confirm: the next clock edge is the "one"
 
+    // Spectra: Classic (as up to v0.32) or Rich, and Rich's stereo width.
+    kParamSpectraMode,
+    kParamSpectraWidth,
+
     kNumParams,
 };
 
@@ -299,7 +303,7 @@ static_assert(sizeof(kModTargetNames) / sizeof(kModTargetNames[0]) == sizeof(kMo
 
 // Plug-in version, shown in the display header and the algorithm description.
 // History in README.md (Versionen).
-#define PERSEIDS_NT_VERSION "0.32"
+#define PERSEIDS_NT_VERSION "0.33"
 const char* const kVersion = "v" PERSEIDS_NT_VERSION;
 
 // Level match. Swarm (overlapping grains) comes out louder than Spectra (one
@@ -337,6 +341,7 @@ const char* const kDirection[] = {"Fwd", "Rev", "Rnd", nullptr};
 const char* const kRecStyle[] = {"PRS", "PLR", "CTR", nullptr};
 const char* const kResoScales[]  = {"Major", "Minor", "Pentatonic", nullptr};
 const char* const kResoTunings[] = {"Equal", "Just", nullptr};
+const char* const kSpectraModes[] = {"Classic", "Rich", nullptr};
 const char* const kMatchSpeeds[] = {"Slow", "Medium", "Fast", nullptr};
 const char* const kClockRes[]    = {"1 PPQN", "2 PPQN", "4 PPQN", "24 PPQN", nullptr};
 constexpr uint32_t kClockPpqn[]  = {1, 2, 4, 24};
@@ -489,6 +494,10 @@ const _NT_parameter kParameterDefs[kNumParams] = {
     P_NUM("Beats/bar", 1, 16, 4, kNT_unitNone, 0)
     NT_PARAMETER_CV_INPUT("Reset in", 0, 0)
     {.name = "Resync", .min = 0, .max = 1, .def = 0, .unit = kNT_unitConfirm, .scaling = 0, .enumStrings = nullptr},
+
+    // Classic by default: presets saved before v0.33 keep their sound.
+    P_ENUM("Spectra mode", 1, 0, kSpectraModes)
+    P_NUM("Spectra width", 0, 100, 60, kNT_unitPercent, 0) // Rich only
 };
 
 const uint8_t kPageTrails[]  = {kParamCount, kParamThreshold, kParamContRec,
@@ -498,7 +507,7 @@ const uint8_t kPageTime[]    = {kParamBuffer, kParamHold, kParamFadeIn, kParamFa
 const uint8_t kPageEngines[] = {kParamBlend, kParamDryWet, kParamLevelMatch, kParamMatchSpeed, kParamPitchSpectra,
                                 kParamPitchSwarm, kParamOutLevel};
 const uint8_t kPageSpectra[] = {kParamPartials, kParamWaveshape, kParamUmbra,
-                                kParamEnsemble};
+                                kParamEnsemble, kParamSpectraMode, kParamSpectraWidth};
 const uint8_t kPageSwarm[]   = {kParamSize, kParamSpread, kParamScan, kParamScatter,
                                 kParamAtmosphere, kParamDirection};
 const uint8_t kPageMixer[]   = {
@@ -874,6 +883,8 @@ void ReadParams(PerseidsAlgorithm* a)
     s.waveshape     = Pv(a, kParamWaveshape) * 0.01f;
     s.umbra_aurora  = Pv(a, kParamUmbra) * 0.01f;
     s.ensemble      = Pv(a, kParamEnsemble) * 0.01f;
+    s.rich          = ParamValue(a, kParamSpectraMode) != 0;
+    s.width         = Pv(a, kParamSpectraWidth) * 0.01f;
 
     SwarmParamValues& w = a->swarm_p;
     a->blend            = Pv(a, kParamBlend) * 0.01f;
@@ -1581,9 +1592,13 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
         float g_sw0 = 1.f;
         if(run_spectra)
         {
-            e.spectra.Process(e.sp_l, e.sp_l, n);
-            for(int i = 0; i < n; ++i)
-                sp_ms += e.sp_l[i] * e.sp_l[i];
+            e.spectra.Process(e.sp_l, e.sp_r, n); // Classic: both the same
+            if(a->spectra_p.rich)
+                for(int i = 0; i < n; ++i)
+                    sp_ms += 0.5f * (e.sp_l[i] * e.sp_l[i] + e.sp_r[i] * e.sp_r[i]);
+            else
+                for(int i = 0; i < n; ++i)
+                    sp_ms += e.sp_l[i] * e.sp_l[i];
             sp_ms /= static_cast<float>(n);
         }
         if(run_swarm)
@@ -1642,9 +1657,8 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
             for(int i = 0; i < n; ++i)
             {
                 const float g = (g_sp0 + (a->lm_g_sp - g_sp0) * (i + 1) * inv_n) * wet_spectra;
-                const float s = e.sp_l[i];
-                e.sp_l[i]     = s * cp.l * g;
-                e.sp_r[i]     = s * cp.r * g;
+                e.sp_l[i]     = e.sp_l[i] * cp.l * g;
+                e.sp_r[i]     = e.sp_r[i] * cp.r * g;
             }
         }
         if(run_swarm)

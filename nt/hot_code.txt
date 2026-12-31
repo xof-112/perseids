@@ -4,6 +4,7 @@
 _14stepEP13_NT
 nt_tanhf
 13SpectraEngine7Process
+13SpectraEngine11ProcessRich
 13SpectraEngine9PushInput
 13SpectraEngine7FastSin
 13SpectraEngine14ConsumeTargets

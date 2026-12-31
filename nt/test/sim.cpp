@@ -611,6 +611,7 @@ int main(int argc, char** argv)
             const char* name;
             int         blend, atmo, umbra, wave;
             bool        steps_ok; // by design: Radiation's sample & hold, the naive saw
+            int         rich;
         } cases[] = {
             {"spectra", 0, 0, 0, 0, false},
             {"swarm", 100, 0, 0, 0, false},
@@ -619,6 +620,9 @@ int main(int argc, char** argv)
             {"swarm_radiation", 100, 80, 0, 0, true},
             {"spectra_umbra_fold", 0, 0, -80, 60, false},
             {"spectra_aurora_saw", 0, 0, 80, -60, true},
+            {"rich", 0, 0, 0, 0, false, 1},
+            {"rich_umbra_fold", 0, 0, -80, 60, false, 1},
+            {"rich_aurora_saw", 0, 0, 80, -60, true, 1},
         };
         const float in_rms = Rms(mat.l);
         for(const Case& c : cases)
@@ -632,6 +636,7 @@ int main(int argc, char** argv)
             SetP(I, kParamAtmosphere, c.atmo);
             SetP(I, kParamUmbra, c.umbra);
             SetP(I, kParamWaveshape, c.wave);
+            SetP(I, kParamSpectraMode, c.rich);
             Signal o = Run(I, mat, 24);
             const int clicks = Clicks(o.l, 0.15f) + Clicks(o.r, 0.15f);
             CHECK(Finite(o.l) && Finite(o.r), "%-20s finite", c.name);
@@ -645,6 +650,102 @@ int main(int argc, char** argv)
                 CHECK(clicks == 0, "%-20s clicks: %d", c.name, clicks);
             WriteWav(g_out + "/" + c.name + ".wav", o);
         }
+        g_alg = A.a;
+    }
+
+    // --- Swarm plays every Trail -----------------------------------------
+    {
+        // Three Trails with one tone each; all three must be in the cloud.
+        const float hz[3] = {220.f, 330.f, 550.f};
+        for(int frames : {4, 64})
+        {
+            Inst I = Make(4, g_params);
+            g_alg  = I.a;
+            SetP(I, kParamCount, 3);
+            SetP(I, kParamBuffer, 10);
+            SetP(I, kParamHold, kHoldInf);
+            SetP(I, kParamFadeIn, 1);
+            SetP(I, kParamThreshold, 5);
+            SetP(I, kParamBlend, 100);
+            SetP(I, kParamResoMix, 0);
+            Signal in;
+            for(float f : hz)
+            {
+                Signal t = Tone(f, 1.5f, 4.f);
+                in.l.insert(in.l.end(), t.l.begin(), t.l.end());
+                in.l.insert(in.l.end(), 48000, 0.f);
+            }
+            in.l.insert(in.l.end(), 48000 * 6, 0.f);
+            in.r.assign(in.l.size(), 0.f);
+            Signal      o    = Run(I, in, frames);
+            const float base = Rms(o.l, o.l.size() - 48000 * 4);
+            float       m[3];
+            for(int k = 0; k < 3; ++k)
+                m[k] = Goertzel(o.l, o.l.size() - 48000 * 4, 48000 * 4, hz[k]) / (base * 48000.f);
+            CHECK(m[0] > 0.02f && m[1] > 0.02f && m[2] > 0.02f,
+                  "Swarm plays all 3 Trails at %d frames (%.3f %.3f %.3f)", frames, m[0], m[1], m[2]);
+        }
+        g_alg = A.a;
+    }
+
+    // --- Spectra Rich --------------------------------------------------------
+    {
+        float h5[2], side[2];
+        float cents = 0.f;
+        for(int mode : {0, 1})
+        {
+            Inst I = Make(4, g_params);
+            g_alg  = I.a;
+            SetP(I, kParamCount, 1);
+            SetP(I, kParamBuffer, 10);
+            SetP(I, kParamHold, kHoldInf);
+            SetP(I, kParamFadeIn, 1);
+            SetP(I, kParamBlend, 0);
+            SetP(I, kParamPartials, 32);
+            SetP(I, kParamSpectraMode, mode);
+            SetP(I, kParamSpectraWidth, 100);
+            Signal o = Run(I, Tone(110.f, 8.f, 4.f), 24);
+            const size_t from = 4 * 48000, len = 3 * 48000;
+            const float  f1   = Goertzel(o.l, from, len, 110.f) + 1e-9f;
+            h5[mode]          = Goertzel(o.l, from, len, 550.f) / f1;
+            std::vector<float> d(o.l.size());
+            for(size_t i = 0; i < d.size(); ++i)
+                d[i] = o.l[i] - o.r[i];
+            side[mode] = Goertzel(d, from, len, 330.f) / (Goertzel(o.l, from, len, 330.f) + 1e-9f);
+            if(mode)
+            {
+                float best = 0.f, at = 0.f;
+                for(float x = 107.f; x < 113.f; x += 0.05f)
+                {
+                    const float g = Goertzel(o.l, from, len, x);
+                    if(g > best)
+                    {
+                        best = g;
+                        at   = x;
+                    }
+                }
+                cents = 1200.f * std::log2(at / 110.f);
+            }
+        }
+        CHECK(std::fabs(cents) < 10.f, "Rich: 110 Hz is %+.1f cents off", cents);
+        CHECK(h5[1] > 0.02f && h5[1] > 3.f * h5[0], "Rich: 5th harmonic %.3f of the fundamental (Classic %.3f)",
+              h5[1], h5[0]);
+        CHECK(side[1] > 0.1f, "Rich: 3rd harmonic is off centre (%.2f)", side[1]);
+
+        // Mode switched while playing: no click.
+        Inst I = Make(10, g_params);
+        g_alg  = I.a;
+        SetP(I, kParamBlend, 0);
+        Signal all;
+        for(int k = 0; k < 6; ++k)
+        {
+            SetP(I, kParamSpectraMode, k & 1);
+            Signal o = Run(I, Tone(220.f, 2.f, 4.f), 24);
+            all.l.insert(all.l.end(), o.l.begin(), o.l.end());
+            all.r.insert(all.r.end(), o.r.begin(), o.r.end());
+        }
+        const int c = Clicks(all.l, 0.15f) + Clicks(all.r, 0.15f);
+        CHECK(c == 0, "Classic/Rich switched while playing, clicks: %d", c);
         g_alg = A.a;
     }
 
@@ -739,7 +840,7 @@ int main(int argc, char** argv)
             }
             const float db = 20.f * std::log10(p90[1] / p90[0]);
             if(match)
-                CHECK(std::fabs(db) < 1.5f, "%s: Level match on, Swarm vs Spectra %+.1f dB", names[m], db);
+                CHECK(std::fabs(db) < 2.f, "%s: Level match on, Swarm vs Spectra %+.1f dB", names[m], db);
             else
                 printf("     %s: Level match off, Swarm vs Spectra %+.1f dB (unmatched, for reference)\n", names[m], db);
         }

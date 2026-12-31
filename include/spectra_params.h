@@ -25,6 +25,10 @@ struct SpectraParamValues
     float waveshape     = 0.f;  // bipolar: −1 Sine←center, +1 →Fold via Saw
     float umbra_aurora  = 0.f;  // bipolar: Umbra←0→Aurora
     float ensemble      = 0.f;  // unipolar 0..1 — slew + odd/even detune
+    // Not registered in the firmware UI: at the defaults the engine is
+    // bit-identical to the Phase 4 contract (disting NT / VCV set them).
+    bool  rich  = false; // quiet partials, true pitch, clean sine, stereo
+    float width = 0.f;   // rich only: stereo width of the partials 0..1
 };
 
 } // namespace perseids
