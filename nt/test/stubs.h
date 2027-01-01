@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+extern uint32_t g_cycles_per_call;
 extern int16_t  g_params[256];
 extern int      g_draws;
 extern int      g_textOob;

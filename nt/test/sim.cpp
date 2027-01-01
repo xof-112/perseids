@@ -10,7 +10,10 @@
 
 #include "stubs.h"
 
+#define PERSEIDS_SIM_NT 1
+#define _DISTINGNT_SERIALISATION_INTERNAL
 #include "../perseids_nt.cpp"
+#include "json_mock.h"
 
 #include <chrono>
 #include <algorithm>
@@ -747,6 +750,149 @@ int main(int argc, char** argv)
         const int c = Clicks(all.l, 0.15f) + Clicks(all.r, 0.15f);
         CHECK(c == 0, "Classic/Rich switched while playing, clicks: %d", c);
         g_alg = A.a;
+    }
+
+    // --- built-in test run (v0.38) -------------------------------------------
+    {
+        std::vector<float> bus(64 * 64);
+        auto Block = [&](Inst& I) {
+            std::fill(bus.begin(), bus.end(), 0.f);
+            step(I.a, bus.data(), 16);
+        };
+        auto Secs = [&](Inst& I, float s, std::vector<float>* out = nullptr) {
+            for(int k = 0; k < static_cast<int>(s * 48000.f / 64.f); ++k)
+            {
+                Block(I);
+                if(out)
+                    out->insert(out->end(), bus.begin() + 12 * 64, bus.begin() + 13 * 64);
+            }
+        };
+        auto Key = [&](Inst& I, uint32_t bit) {
+            _NT_uiData d{};
+            d.controls    = static_cast<uint16_t>(bit);
+            d.lastButtons = 0;
+            customUi(I.a, d);
+        };
+        for(int mode : {1, 2, 3})
+        {
+            Inst I = Make(10, g_params);
+            g_alg  = I.a;
+            g_parameterChanged = parameterChanged;
+            SetP(I, kParamBlend, 37);
+            SetP(I, kParamPartials, 9);
+            SetP(I, kParamTestMode, mode);
+            Secs(I, 1.f);
+            CHECK(I.a->test->state == TestRun::Ready && !I.a->test->on, "Test mode %d waits for button 3", mode);
+            g_textOob = g_shapeOob = 0;
+            draw(I.a);
+            Key(I, kNT_button3);
+            std::vector<float> out;
+            g_cycles_per_call = 250000; // 64 frames at 600 MHz = 800000 → 31 %
+            bool  trails = true, drawn = true;
+            int   last   = -1, seen = 0;
+            float secs   = 0.f;
+            while(I.a->test->state != TestRun::Result && secs < 400.f)
+            {
+                Secs(I, 0.25f, &out);
+                secs += 0.25f;
+                draw(I.a);
+                TestRun& t = *I.a->test;
+                if(t.state == TestRun::Settle || t.state == TestRun::Listen)
+                {
+                    if(t.idx != last)
+                    {
+                        last = t.idx;
+                        ++seen;
+                        TrailLifeUi life[kTrailCount];
+                        I.a->eng->capture.GetTrailLifeUi(life);
+                        int full = 0;
+                        for(const auto& x : life)
+                            full += x.phase != TrailLifePhase::Empty;
+                        trails = trails && full == t.takes;
+                        const int want = mode == 3 ? kTestSoundPlan[t.idx].blend : kTestPlan[TestStepAt(t, t.idx)].blend;
+                        drawn = drawn && std::fabs(I.a->blend * 100.f - want) < 0.5f;
+                    }
+                    if(mode == 3 && t.t > 3.f)
+                        Key(I, t.idx == 1 ? kNT_button4 : kNT_button3);
+                }
+            }
+            TestRun& t = *I.a->test;
+            CHECK(t.state == TestRun::Result && seen == TestCount(t), "Test mode %d: %d steps in %.0f s", mode, seen, secs);
+            CHECK(trails && drawn, "… every step had its Trails and settings");
+            const int cl = Clicks(out, 0.15f);
+            CHECK(Finite(out) && cl == 0 && Rms(out) > 0.05f && Peak(out) < 5.5f, "… %.2f V, peak %.2f, clicks %d", Rms(out), Peak(out), cl);
+            draw(I.a);
+            {
+                TestRun keep = t; // fullest possible result page
+                for(auto& r : t.cpu)
+                    r = {999, 999, 1, 1};
+                for(auto& r : t.sound)
+                    r = {999, 999, 1, 2};
+                t.sound_page = false;
+                draw(I.a);
+                t.sound_page = true;
+                draw(I.a);
+                t = keep;
+            }
+            CHECK(g_textOob == 0 && g_shapeOob == 0, "… all screens fit");
+            if(mode == 3)
+                CHECK(t.sound[0].rating == 1 && t.sound[1].rating == 2, "… judgements are kept");
+            else
+                CHECK(t.cpu[0].avg >= 308 && t.cpu[0].avg <= 317 && t.cpu[6].avg > 0 && (mode == 2 || t.cpu[2].avg < 0),
+                      "… load %d per mille (313 expected)", t.cpu[0].avg);
+            CHECK(g_params[kParamBlend] == 37 && g_params[kParamPartials] == 9 && !t.on, "… the player's settings are untouched");
+
+            // Protocol through the preset.
+            {
+                std::vector<JsonToken> doc;
+                _NT_jsonStream         w(&doc);
+                JsonBegin(doc);
+                serialise(I.a, w);
+                JsonEnd(doc);
+                Inst J = Make(10, g_params);
+                JsonCursor     c{&doc, 0};
+                _NT_jsonParse  rd(&c, 0);
+                const bool ok = deserialise(J.a, rd);
+                CHECK(ok && std::memcmp(J.a->test->cpu, t.cpu, sizeof(t.cpu)) == 0
+                          && std::memcmp(J.a->test->sound, t.sound, sizeof(t.sound)) == 0,
+                      "… protocol survives saving and loading");
+            }
+            Key(I, kNT_button3);
+            Secs(I, 0.5f);
+            CHECK(t.state == TestRun::Idle && g_params[kParamTestMode] == 0, "… and back to playing");
+        }
+
+        // Overload: the step is stopped, the run goes on. Abort works.
+        {
+            Inst I = Make(10, g_params);
+            g_alg  = I.a;
+            SetP(I, kParamTestMode, 1);
+            Secs(I, 0.2f);
+            Key(I, kNT_button3);
+            g_cycles_per_call = 250000;
+            while(I.a->test->state != TestRun::Measure)
+                Secs(I, 0.1f);
+            g_cycles_per_call = 780000; // 97 %
+            Secs(I, 0.3f);
+            CHECK(I.a->test->state == TestRun::Rest && (I.a->test->cpu[0].flags & 2), "Overload stops the step");
+            g_cycles_per_call = 250000;
+            Secs(I, 8.f);
+            CHECK(I.a->test->idx == 1, "… and the run goes on");
+            Key(I, kNT_encoderButtonR);
+            Secs(I, 30.f);
+            CHECK(I.a->test->idx == 1 && I.a->test->held, "Encoder R holds the step");
+            Key(I, kNT_encoderButtonL);
+            Secs(I, 3.f);
+            CHECK(I.a->test->state == TestRun::Idle && !I.a->test->on, "Encoder L leaves the test");
+            // No run, no entry in the preset.
+            Inst                   J = Make(10, g_params);
+            std::vector<JsonToken> doc;
+            _NT_jsonStream         w(&doc);
+            serialise(J.a, w);
+            CHECK(doc.empty(), "Presets without a test run stay as they were");
+        }
+        g_cycles_per_call = 1000;
+        g_alg             = A.a;
     }
 
     // --- v0.34 options ------------------------------------------------------

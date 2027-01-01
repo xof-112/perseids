@@ -13,6 +13,13 @@
 
 #include <distingnt/api.h>
 
+// Cycle counter and preset data exist on the NT itself; the native simulation
+// provides stand-ins (PERSEIDS_SIM_NT). VCV and nt_emu have neither.
+#if defined(__arm__) || defined(PERSEIDS_SIM_NT)
+#define PERSEIDS_HAS_CYCLES 1
+#include <distingnt/serialisation.h>
+#endif
+
 #include "capture_engine.h"
 #include "spectra_engine.h"
 #include "reso_engine.h"
@@ -185,6 +192,9 @@ enum
     kParamGrainChord,
     kParamChordNotes,
 
+    // v0.38: built-in test run (see TestRun).
+    kParamTestMode,
+
     kNumParams,
 };
 
@@ -325,7 +335,7 @@ static_assert(sizeof(kModTargetNames) / sizeof(kModTargetNames[0]) == sizeof(kMo
 
 // Plug-in version, shown in the display header and the algorithm description.
 // History in README.md (Versionen).
-#define PERSEIDS_NT_VERSION "0.37"
+#define PERSEIDS_NT_VERSION "0.38"
 const char* const kVersion = "v" PERSEIDS_NT_VERSION;
 
 // Level match. Swarm (overlapping grains) comes out louder than Spectra (one
@@ -367,6 +377,7 @@ const char* const kEnsembleModes[] = {"Detune", "Chorus", nullptr};
 const char* const kSpectraWaves[]  = {"Raw", "Clean", nullptr};
 const char* const kAnalysisModes[] = {"Trail mix", "Per Trail", nullptr};
 const char* const kGrainReading[]  = {"Linear", "Cubic", nullptr};
+const char* const kTestModes[]     = {"Off", "Quick", "Full", "Sound", "Results", nullptr};
 const char* const kDensities[]     = {"x1", "x2", nullptr};
 const char* const kChordNotes[]    = {"Octaves", "Fifths", "Open", "Shimmer", nullptr};
 const char* const kSpectraModes[] = {"Classic", "Rich", nullptr};
@@ -542,6 +553,8 @@ const _NT_parameter kParameterDefs[kNumParams] = {
     P_NUM("Meteors", 0, 100, 0, kNT_unitPercent, 0)
     P_NUM("Grain chord", 0, 100, 0, kNT_unitPercent, 0)
     P_ENUM("Chord notes", 3, 0, kChordNotes)
+
+    P_ENUM("Test mode", 4, 0, kTestModes)
 };
 
 const uint8_t kPageTrails[]  = {kParamCount, kParamThreshold, kParamContRec,
@@ -563,7 +576,7 @@ const uint8_t kPageMixer[]   = {
     kParamTrailLevel1 + 3, kParamTrailLevel1 + 4,
     kParamLock1, kParamLock1 + 1, kParamLock1 + 2, kParamLock1 + 3, kParamLock1 + 4,
     kParamSolo1, kParamSolo1 + 1, kParamSolo1 + 2, kParamSolo1 + 3, kParamSolo1 + 4};
-const uint8_t kPageDisplay[] = {kParamRecStyle, kParamModView};
+const uint8_t kPageDisplay[] = {kParamRecStyle, kParamModView, kParamTestMode};
 const uint8_t kPageReso[]    = {kParamResoMix,   kParamResoDecay, kParamResoDamping,
                                 kParamResoSpread, kParamResoPitch, kParamResoQuant,
                                 kParamResoScale,  kParamResoTuning, kParamResoVoct};
@@ -705,8 +718,70 @@ struct LifeBarAnim
     bool           ltr_latch;
 };
 
+// Built-in test run: fills the Trails with its own signal, goes through the
+// steps of the test plan, measures Perseids' share of the CPU in each and
+// keeps a protocol (shown on the display, saved with the preset). It never
+// writes a parameter: while it runs, ParamValue() reads `v` below.
+constexpr int kTestSteps  = 13;
+constexpr int kTestSounds = 6;
+
+struct TestRun
+{
+    enum State : uint8_t
+    {
+        Idle,
+        Ready,   // waits for button 3
+        Fill,    // records the test signal
+        Settle,  // step sounds, load settles
+        Measure, // step sounds, load is measured
+        Listen,  // sound check: until it is judged
+        Rest,    // silent pause between two steps
+        Leave,   // fades out, then results or back to playing
+        Result,
+    };
+    struct Row
+    {
+        int16_t avg;    // per mille of the NT's CPU, −1 = not measured
+        int16_t peak;   // highest 5 ms
+        uint8_t flags;  // 1 = thinned out, 2 = stopped (overload)
+        uint8_t rating; // 0 none, 1 good, 2 bad
+    };
+
+    bool            on;    // parameters come from v[]
+    volatile State  state;
+    volatile bool   held;  // paused by Encoder R
+    volatile uint8_t key;  // 1 good/start, 2 bad, 4 leave (UI → audio thread)
+    uint8_t         mode;  // 1 Quick, 2 Full, 3 Sound
+    uint8_t         idx;   // position in the run
+    uint8_t         take;  // Fill: which Trail
+    uint8_t         takes;
+    bool            to_result;
+    bool            configured;
+    bool            sound_page; // Results: sound checks instead of CPU
+    float           t;     // seconds in this state
+    float           gain;  // output fade
+    float           take_s;
+    uint32_t        pos;   // Fill: samples into the take
+    uint32_t        rng;
+    float           lp;
+
+    // Measuring: 5 ms windows from the governor's counters.
+    float    share; // latest smoothed, for the display
+    float    sum;
+    uint32_t windows;
+    float    peak;
+    uint16_t over;  // windows in a row near the limit
+    bool     thinned;
+
+    Row     cpu[kTestSteps];
+    Row     sound[kTestSounds];
+    int16_t v[kNumParams];
+};
+
 struct PerseidsAlgorithm : public _NT_algorithm
 {
+    TestRun* test; // in DRAM, with the engines
+
     Engines* eng;
 
     // Per instance, so Buffer's maximum can follow the specification.
@@ -842,7 +917,7 @@ inline float Clampf(float x, float lo, float hi)
 
 inline int ParamValue(const PerseidsAlgorithm* a, int p)
 {
-    int v = a->v[p];
+    int v = a->test->on ? a->test->v[p] : a->v[p];
     if(v < a->params[p].min)
         v = a->params[p].min;
     if(v > a->params[p].max)
@@ -1018,6 +1093,7 @@ struct DramLayout
     size_t mags;
     size_t smooth;
     size_t ring;
+    size_t test;
     size_t sp_stride; // mags + smooth + ring per engine, bass buffers behind
     size_t bass_ring;
     size_t bass_smooth;
@@ -1033,6 +1109,8 @@ DramLayout Layout(int seconds)
     size_t     at = 0;
     l.engines     = at;
     at += Align16(sizeof(Engines));
+    l.test = at;
+    at += Align16(sizeof(TestRun));
     l.window = at;
     at += Align16(SpectraEngine::kFftSize * sizeof(float));
     l.mags = at;
@@ -1134,6 +1212,12 @@ _NT_algorithm* construct(const _NT_algorithmMemoryPtrs& ptrs,
     a->sp_cap_wait = 0;
     a->eng->swarm.Init(sr, &a->eng->capture);
     a->eng->reso.Init(sr);
+
+    a->test = new(base + l.test) TestRun();
+    for(TestRun::Row& w : a->test->cpu)
+        w.avg = w.peak = -1;
+    for(TestRun::Row& w : a->test->sound)
+        w.avg = w.peak = -1;
 
     a->dirty        = true;
     a->blend        = 0.5f;
@@ -1571,6 +1655,510 @@ void ApplyParams(PerseidsAlgorithm* a)
     e.reso.SyncFromUi(a->reso_p, a->reso_scale, a->reso_tuning);
 }
 
+// ---------------------------------------------------------------------------
+// Test run
+
+enum : uint16_t
+{
+    kTsRich    = 1,
+    kTsBreath  = 2, // and Bass detail
+    kTsMeteors = 4,
+    kTsChorus  = 8,
+    kTsTrail   = 16,
+    kTsFold    = 32,
+    kTsDense   = 64,
+};
+struct TestStep
+{
+    const char* name;
+    uint8_t     blend;
+    uint16_t    set;
+};
+// The steps of the test plan, same numbers.
+const TestStep kTestPlan[kTestSteps] = {
+    {"Classic", 0, 0},
+    {"Rich", 0, kTsRich},
+    {"Rich+Bass+Breath", 0, kTsRich | kTsBreath},
+    {"... + Meteors", 0, kTsRich | kTsBreath | kTsMeteors},
+    {"4 + Chorus", 0, kTsRich | kTsBreath | kTsMeteors | kTsChorus},
+    {"4 + Per Trail", 0, kTsRich | kTsBreath | kTsMeteors | kTsTrail},
+    {"4 + Cho.+Trail", 0, kTsRich | kTsBreath | kTsMeteors | kTsChorus | kTsTrail},
+    {"4 + Fold Clean", 0, kTsRich | kTsBreath | kTsMeteors | kTsFold},
+    {"Swarm 24 Cubic", 100, 0},
+    {"Swarm x2", 100, kTsDense},
+    {"Blend 50: 4+9", 50, kTsRich | kTsBreath | kTsMeteors},
+    {"Blend 50: 4+10", 50, kTsRich | kTsBreath | kTsMeteors | kTsDense},
+    {"Blend 50: 7+10", 50, kTsRich | kTsBreath | kTsMeteors | kTsChorus | kTsTrail | kTsDense},
+};
+const uint8_t kTestQuick[] = {0, 1, 3, 6, 10};
+
+struct TestSound
+{
+    const char* name;
+    const char* hint;
+    uint8_t     takes;
+    uint8_t     blend;
+};
+const TestSound kTestSoundPlan[kTestSounds] = {
+    {"Akkorde, Vibrato", "Kein Wirbel, kein Flattern?", 3, 0},
+    {"Zupfer", "Klingen die Hoehen aus, kein Blech?", 2, 0},
+    {"Tiefe Saite", "Ton ruhig, kein Rauschen?", 1, 0},
+    {"Stimme mit Atem", "Atem hoerbar, ohne Zischen?", 1, 0},
+    {"Einzelton", "Steht still, wandert nicht?", 1, 0},
+    {"3 Trails, Swarm", "Alle drei Toene in der Wolke?", 3, 100},
+};
+
+constexpr float kTestGapS     = 0.35f; // between two takes
+constexpr float kTestSettleS  = 4.f;
+constexpr float kTestMeasureS = 8.f;
+constexpr float kTestRestS    = 6.f;
+constexpr float kTestListenS  = 60.f;
+constexpr float kTestOverload = 0.93f; // share of the NT: stop this step
+
+int TestCount(const TestRun& t)
+{
+    return t.mode == 1 ? static_cast<int>(ARRAY_SIZE(kTestQuick)) : (t.mode == 2 ? kTestSteps : kTestSounds);
+}
+int TestStepAt(const TestRun& t, int i) { return t.mode == 1 ? kTestQuick[i] : i; }
+TestRun::Row& TestRow(TestRun& t)
+{
+    const int k = TestStepAt(t, t.idx);
+    return t.mode == 3 ? t.sound[k] : t.cpu[k];
+}
+
+// Parameters of a step: factory settings, the user's outputs and level, and
+// what the plan asks for. `set` as above.
+void TestConfig(PerseidsAlgorithm* a, int blend, uint16_t set, bool swarm_plan)
+{
+    TestRun& t = *a->test;
+    int16_t* v = t.v;
+    for(int p = 0; p < kNumParams; ++p)
+        v[p] = a->params[p].def;
+    for(int p : {static_cast<int>(kParamOutL), static_cast<int>(kParamOutLMode), static_cast<int>(kParamOutR),
+                 static_cast<int>(kParamOutRMode), static_cast<int>(kParamOutLevel)})
+        v[p] = a->v[p];
+    v[kParamInL] = v[kParamInR] = v[kParamRecIn] = 0;
+    v[kParamCount]     = 5;
+    v[kParamThreshold] = 100; // takes start by command only
+    v[kParamContRec]   = 0;
+    v[kParamBuffer]    = static_cast<int16_t>(t.take_s * 10.f + 0.5f);
+    v[kParamHold]      = kHoldInf;
+    v[kParamFadeIn]    = 1;
+    v[kParamDryWet]    = 100;
+    v[kParamResoMix]   = 0;
+    v[kParamPartials]  = 24;
+    v[kParamCpuLimit]  = 90;
+    v[kParamBlend]     = static_cast<int16_t>(blend);
+    if(set & kTsRich)
+        v[kParamSpectraMode] = 1;
+    if(set & kTsBreath)
+    {
+        v[kParamBassDetail] = 1;
+        v[kParamBreath]     = 40;
+    }
+    if(set & kTsMeteors)
+        v[kParamMeteors] = 70;
+    if(set & kTsChorus)
+    {
+        v[kParamEnsembleMode] = 1;
+        v[kParamEnsemble]     = 35;
+    }
+    if(set & kTsTrail)
+        v[kParamAnalysis] = 1;
+    if(set & kTsFold)
+    {
+        v[kParamWaveshape]    = 50;
+        v[kParamSpectraWaves] = 1;
+    }
+    if(swarm_plan)
+    {
+        v[kParamSize]         = 24;
+        v[kParamGrainReading] = 1;
+        v[kParamGrainLength]  = 400;
+        v[kParamGrainJitter]  = 50;
+        v[kParamGrainChord]   = 45;
+        v[kParamChordNotes]   = 3;
+    }
+    if(set & kTsDense)
+        v[kParamDensity] = 1;
+    a->sp_cap = static_cast<int>(SpectraEngine::kMaxPartials);
+    a->dirty  = true;
+}
+
+// The step at t.idx; `light` = the cheapest settings, for silence.
+void TestConfigStep(PerseidsAlgorithm* a, bool light)
+{
+    TestRun& t = *a->test;
+    if(light)
+        TestConfig(a, 0, 0, false);
+    else if(t.mode == 3)
+    {
+        const TestSound& q = kTestSoundPlan[t.idx];
+        TestConfig(a, q.blend, kTsRich | kTsBreath, false);
+        if(q.blend)
+        {
+            t.v[kParamGrainReading] = 1;
+            t.v[kParamGrainLength]  = 300;
+        }
+        else
+            t.v[kParamBreath] = 50;
+    }
+    else
+    {
+        const TestStep& q = kTestPlan[TestStepAt(t, t.idx)];
+        TestConfig(a, q.blend, q.set, q.blend > 0);
+    }
+}
+
+void TestEnter(TestRun& t, TestRun::State s)
+{
+    t.state = s;
+    t.t     = 0.f;
+    t.held  = false;
+}
+
+void TestStartFill(PerseidsAlgorithm* a)
+{
+    TestRun& t = *a->test;
+    t.take_s   = t.mode == 3 ? 4.f : 2.f;
+    if(t.take_s > a->trail_seconds)
+        t.take_s = a->trail_seconds;
+    t.takes = t.mode == 3 ? kTestSoundPlan[t.idx].takes : static_cast<uint8_t>(kTrailCount);
+    t.take  = 0;
+    t.pos   = 0;
+    TestConfigStep(a, true);
+    a->eng->capture.ClearAll();
+    a->lm_sp_lock = a->lm_sw_lock = 0.f;
+    a->eng->capture.RequestManualTrigger();
+    TestEnter(t, TestRun::Fill);
+}
+
+void TestResetMeasure(TestRun& t)
+{
+    t.sum     = 0.f;
+    t.windows = 0;
+    t.peak    = 0.f;
+    t.over    = 0;
+    t.thinned = false;
+}
+
+// One governor window (~5 ms): `share` of the whole CPU.
+void TestWindow(PerseidsAlgorithm* a, float share)
+{
+    TestRun& t = *a->test;
+    if(!t.on)
+        return;
+    t.share += 0.05f * (share - t.share);
+    const bool sounding = t.state == TestRun::Settle || t.state == TestRun::Measure || t.state == TestRun::Listen;
+    if(t.state == TestRun::Measure || t.state == TestRun::Listen)
+    {
+        t.sum += share;
+        ++t.windows;
+        if(share > t.peak)
+            t.peak = share;
+        if(a->eng->swarm.GovernorActive() || a->sp_cap < static_cast<int>(a->spectra_p.partials))
+            t.thinned = true;
+    }
+    t.over = sounding && share > kTestOverload ? static_cast<uint16_t>(t.over + 1) : 0;
+}
+
+void TestStore(TestRun& t, bool stopped)
+{
+    TestRun::Row& w = TestRow(t);
+    w.flags         = static_cast<uint8_t>((t.thinned ? 1 : 0) | (stopped ? 2 : 0));
+#ifdef PERSEIDS_HAS_CYCLES
+    if(t.windows > 0)
+    {
+        w.avg  = static_cast<int16_t>(t.sum / static_cast<float>(t.windows) * 1000.f + 0.5f);
+        w.peak = static_cast<int16_t>(t.peak * 1000.f + 0.5f);
+    }
+#endif
+}
+
+// Once per step(), before anything else.
+void TestTick(PerseidsAlgorithm* a, int frames, float sr)
+{
+    TestRun&      t    = *a->test;
+    const int     mode = a->v[kParamTestMode];
+    const float   dt   = static_cast<float>(frames) / sr;
+    const uint8_t key  = t.key;
+    t.key              = 0;
+
+    if(t.state == TestRun::Idle)
+    {
+        if(mode >= 1 && mode <= 3)
+        {
+            t.mode = static_cast<uint8_t>(mode);
+            TestEnter(t, TestRun::Ready);
+        }
+        else if(mode == 4)
+            TestEnter(t, TestRun::Result);
+        return;
+    }
+    if(t.state == TestRun::Ready || t.state == TestRun::Result)
+    {
+        const bool ready = t.state == TestRun::Ready;
+        if(ready && (key & 1))
+        {
+            TestRun::Row* const w = t.mode == 3 ? t.sound : t.cpu;
+            for(int i = 0; i < (t.mode == 3 ? kTestSounds : kTestSteps); ++i)
+                w[i] = {-1, -1, 0, 0};
+            t.idx   = 0;
+            t.gain  = 0.f;
+            t.share = 0.f;
+            TestConfig(a, 0, 0, false);
+            t.on = true;
+            TestStartFill(a);
+        }
+        else if(ready && mode >= 1 && mode <= 3)
+            t.mode = static_cast<uint8_t>(mode); // still choosing
+        else if(ready ? mode == 0 || (key & 4) : (key & 5) != 0)
+        {
+            TestEnter(t, TestRun::Idle);
+            if(mode != 0)
+                SetParamAudio(a, kParamTestMode, 0);
+        }
+        else if(ready && mode == 4)
+            TestEnter(t, TestRun::Result);
+        if(ready && (key & 2))
+        {
+            TestEnter(t, TestRun::Idle);
+            SetParamAudio(a, kParamTestMode, 0);
+        }
+        return;
+    }
+
+    // Running.
+    if(((key & 4) || mode == 0) && t.state != TestRun::Leave)
+    {
+        t.to_result = false;
+        t.configured = false;
+        TestEnter(t, TestRun::Leave);
+    }
+    if(!t.held)
+        t.t += dt;
+    const bool loud = t.state == TestRun::Settle || t.state == TestRun::Measure || t.state == TestRun::Listen;
+    const float to  = loud ? 1.f : 0.f;
+    const float st  = dt * (1.f / 0.3f);
+    t.gain += t.gain < to ? (to - t.gain < st ? to - t.gain : st) : (t.gain - to < st ? to - t.gain : -st);
+
+    if((key & 3) && t.state != TestRun::Fill && t.state != TestRun::Leave)
+        TestRow(t).rating = (key & 1) ? 1 : 2;
+
+    if(loud && t.over >= 20) // 0.1 s: give the CPU back before the NT chokes
+    {
+        TestStore(t, true);
+        t.configured = false;
+        TestEnter(t, TestRun::Rest);
+        t.t = 0.3f; // light settings at once, silence or not
+        t.over = 0;
+    }
+
+    switch(t.state)
+    {
+        case TestRun::Fill:
+            break; // goes on in TestSignal()
+        case TestRun::Settle:
+            if(t.t >= kTestSettleS)
+            {
+                TestResetMeasure(t);
+                TestEnter(t, TestRun::Measure);
+            }
+            break;
+        case TestRun::Measure:
+            if(t.t >= kTestMeasureS)
+            {
+                TestStore(t, false);
+                t.configured = false;
+                TestEnter(t, TestRun::Rest);
+            }
+            break;
+        case TestRun::Listen:
+            if(TestRow(t).rating != 0 || t.t >= kTestListenS)
+            {
+                TestStore(t, false);
+                t.configured = false;
+                TestEnter(t, TestRun::Rest);
+                t.t = kTestRestS - 2.f;
+            }
+            break;
+        case TestRun::Rest:
+            if(!t.configured && t.gain <= 0.f)
+            {
+                TestConfigStep(a, true); // light while it is silent
+                t.configured = true;
+            }
+            if(t.t >= kTestRestS || ((key & 3) && t.t > 0.5f && t.mode != 3))
+            {
+                if(t.idx + 1 >= TestCount(t))
+                {
+                    t.to_result  = true;
+                    t.sound_page = t.mode == 3;
+                    t.configured = false;
+                    TestEnter(t, TestRun::Leave);
+                }
+                else
+                {
+                    ++t.idx;
+                    if(t.mode == 3)
+                        TestStartFill(a);
+                    else
+                    {
+                        TestConfigStep(a, false);
+                        TestEnter(t, TestRun::Settle);
+                    }
+                }
+            }
+            break;
+        case TestRun::Leave:
+            if(!t.configured && t.gain <= 0.f)
+            {
+                a->eng->capture.ClearAll();
+                TestConfigStep(a, true);
+                t.configured = true;
+                t.t          = 0.f;
+            }
+            else if(t.configured && t.gain <= 0.f && t.t >= 2.f)
+            {
+                // The engines have run dry by now: back to the player's
+                // settings with empty Trails.
+                a->lm_sp_lock = a->lm_sw_lock = 0.f;
+                t.on     = false;
+                a->dirty = true;
+                TestEnter(t, t.to_result ? TestRun::Result : TestRun::Idle);
+                if(t.to_result)
+                    SetParamAudio(a, kParamTestMode, 4);
+                else if(mode != 0)
+                    SetParamAudio(a, kParamTestMode, 0);
+            }
+            break;
+        default: break;
+    }
+}
+
+inline float TestSine(float ph) // phase in turns
+{
+    ph -= static_cast<float>(static_cast<int>(ph));
+    const float x  = ph < 0.5f ? 4.f * ph - 1.f : 3.f - 4.f * ph;
+    const float x2 = x * x;
+    return x * (1.5706268f + x2 * (-0.6432292f + x2 * 0.0727102f));
+}
+
+// Test signal into the input buffers, n samples; ends the take and the fill.
+void TestSignal(PerseidsAlgorithm* a, int n, float sr)
+{
+    TestRun& t = *a->test;
+    Engines& e = *a->eng;
+    for(int i = 0; i < n; ++i)
+        e.in_l[i] = e.in_r[i] = 0.f;
+    if(t.state != TestRun::Fill)
+        return;
+
+    static const float kChords[5][4] = {{110.f, 164.81f, 261.63f, 329.63f},
+                                        {87.31f, 130.81f, 220.f, 349.23f},
+                                        {130.81f, 196.f, 329.63f, 392.f},
+                                        {98.f, 146.83f, 246.94f, 392.f},
+                                        {82.41f, 123.47f, 196.f, 329.63f}};
+    static const float kSingles[3]   = {110.f, 146.83f, 246.94f};
+    const int kind = t.mode == 3 ? t.idx : -1;
+
+    float freq[4];
+    int   voices = 0;
+    int   harm   = 8;
+    float strike = 0.f; // seconds between plucks, 0 = held
+    bool  vib    = false;
+    float level  = 0.5f;
+    float air    = 0.f;
+    if(kind <= 0)
+    {
+        voices = 4;
+        level  = 0.22f;
+        vib    = kind == 0;
+        for(int k = 0; k < 4; ++k)
+            freq[k] = kChords[t.take % 5][k];
+    }
+    else
+    {
+        voices  = 1;
+        freq[0] = 220.f;
+        if(kind == 1)
+        {
+            strike  = 0.5f;
+            harm    = 12;
+            freq[0] = kSingles[t.take % 3] * 1.5f;
+        }
+        else if(kind == 2)
+        {
+            strike  = 1.3f;
+            harm    = 16;
+            freq[0] = 55.f;
+        }
+        else if(kind == 3)
+        {
+            freq[0] = 110.f;
+            air     = 0.2f;
+            level   = 0.3f;
+        }
+        else if(kind == 5)
+            freq[0] = kSingles[t.take % 3];
+    }
+
+    const float inv_sr = 1.f / sr;
+    const float now    = static_cast<float>(t.pos) * inv_sr;
+    const float since  = strike > 0.f ? now - strike * static_cast<float>(static_cast<int>(now / strike)) : now;
+    const float end    = t.take_s - 0.03f;
+    float       amp[16];
+    for(int h = 0; h < harm; ++h)
+        amp[h] = level / static_cast<float>(h + 1)
+                 * (strike > 0.f ? std::exp(-since * (1.2f + 1.3f * static_cast<float>(h))) : 1.f);
+
+    const uint32_t total = static_cast<uint32_t>((t.take_s + kTestGapS) * sr);
+    for(int i = 0; i < n; ++i)
+    {
+        const float s    = now + static_cast<float>(i) * inv_sr;
+        const float q    = since + static_cast<float>(i) * inv_sr;
+        float       edge = q < 0.01f ? q * 100.f : 1.f;
+        if(s > end - 0.05f)
+            edge *= s < end ? (end - s) * 20.f : 0.f;
+        float x = 0.f;
+        if(edge > 0.f)
+        {
+            // Phase from time: exact pitch, and 5.2 Hz vibrato of ±0.6 %.
+            const float wob = vib ? 0.006f / (6.2831853f * 5.2f) * TestSine(5.2f * s) : 0.f;
+            for(int k = 0; k < voices; ++k)
+            {
+                float ph = freq[k] * (s + wob) + 0.13f * static_cast<float>(k);
+                ph -= static_cast<float>(static_cast<int>(ph));
+                for(int h = 0; h < harm; ++h)
+                    x += amp[h] * TestSine(ph * static_cast<float>(h + 1));
+            }
+            if(air > 0.f)
+            {
+                t.rng = t.rng * 1664525u + 1013904223u;
+                const float w = static_cast<float>(static_cast<int32_t>(t.rng)) * (1.f / 2147483648.f);
+                t.lp += 0.25f * (w - t.lp);
+                const float puff = TestSine(s * 0.5f); // a breath every two seconds
+                x += t.lp * air * (puff > 0.f ? puff : 0.f) * 2.f;
+            }
+        }
+        e.in_l[i] = e.in_r[i] = x * edge;
+    }
+
+    t.pos += static_cast<uint32_t>(n);
+    if(t.pos >= total)
+    {
+        t.pos = 0;
+        if(++t.take >= t.takes)
+        {
+            TestConfigStep(a, false);
+            TestResetMeasure(t);
+            TestEnter(t, t.mode == 3 ? TestRun::Listen : TestRun::Settle);
+        }
+        else
+            a->eng->capture.RequestManualTrigger();
+    }
+}
+
 // One slice of Spectra analysis. Per Trail the engines take turns, one hop at
 // a time, so the cost of a slice stays the same; only the hops of each Trail
 // come less often (five Trails: every 30–40 ms instead of 21).
@@ -1609,10 +2197,11 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
     PerseidsAlgorithm* a = static_cast<PerseidsAlgorithm*>(self);
     if(!a->v)
         return;
-#if defined(__arm__)
+#ifdef PERSEIDS_HAS_CYCLES
     const uint32_t cycles_start = NT_getCpuCycleCount();
 #endif
 
+    TestTick(a, numFramesBy4 * 4, static_cast<float>(NT_globals.sampleRate > 0 ? NT_globals.sampleRate : 48000));
     if(a->dirty)
         ApplyParams(a);
     const float sr = static_cast<float>(NT_globals.sampleRate > 0 ? NT_globals.sampleRate : 48000);
@@ -1680,7 +2269,7 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
 
         // Mod slots: re-read every parameter while any slot is active, and
         // once more after the last one stops (back to the stored values).
-        const bool modulating = UpdateMod(a, busFrames, numFrames, done, n);
+        const bool modulating = !a->test->on && UpdateMod(a, busFrames, numFrames, done, n);
 
         // Resonator V/Oct: chunk average, held to whole cents so CV noise does
         // not retune the bank every chunk. No cable = no offset.
@@ -1723,6 +2312,9 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
             e.in_l[i] = in_l ? in_l[done + i] * kVoltsToUnit : 0.f;
             e.in_r[i] = in_r ? in_r[done + i] * kVoltsToUnit : 0.f;
         }
+
+        if(a->test->on)
+            TestSignal(a, n, sr);
 
         // Rec trig: rising edge above 1 V, re-armed below 0.5 V.
         if(rec)
@@ -1867,7 +2459,8 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
         // dry side is the clean stereo input (In R unpatched → In L on both).
         const float dw    = Clampf(a->dry_wet, 0.f, 1.f);
         const float dry_g = dw >= 0.999f ? 0.f : std::cos(dw * 1.5707964f) * 0.85f;
-        const float wet_g = (dw >= 0.999f ? 1.f : std::sin(dw * 1.5707964f)) * a->out_gain;
+        const float wet_g = (dw >= 0.999f ? 1.f : std::sin(dw * 1.5707964f)) * a->out_gain
+                            * (a->test->on ? a->test->gain : 1.f);
         const bool  dry_r = in_r != nullptr;
 
         for(int i = 0; i < n; ++i)
@@ -1937,20 +2530,21 @@ void step(_NT_algorithm* self, float* busFrames, int numFramesBy4)
 
     // Swarm load governor, once per 256 samples. On the NT the load is this
     // algorithm's own share of the CPU; elsewhere (nt_emu) it stays idle.
-#if defined(__arm__)
+#ifdef PERSEIDS_HAS_CYCLES
     a->gov_cycles += NT_getCpuCycleCount() - cycles_start;
 #endif
     a->gov_acc += static_cast<uint32_t>(numFrames);
     if(a->gov_acc >= kGovernorSamples)
     {
         float load = 0.f;
-#if defined(__arm__)
+#ifdef PERSEIDS_HAS_CYCLES
         // 600 MHz core; CPU limit (50 %) is the share before thinning.
         const float budget = a->cpu_limit * 600e6f
                              * (static_cast<float>(a->gov_acc)
                                 / static_cast<float>(NT_globals.sampleRate));
         load = static_cast<float>(a->gov_cycles) / budget;
 #endif
+        TestWindow(a, load * a->cpu_limit);
         e.swarm.UpdateGovernor(load);
         // Rich can cost more than Swarm: under load it gives up its quietest
         // partials too. Slowly (every ~0.1 s), because they fade out first.
@@ -2119,6 +2713,28 @@ void customUi(_NT_algorithm* self, const _NT_uiData& data)
     PerseidsAlgorithm* a = static_cast<PerseidsAlgorithm*>(self);
     if(!a->v)
         return;
+    if(a->test->state != TestRun::Idle)
+    {
+        // The test run owns the controls; pots and encoders do nothing.
+        TestRun& t   = *a->test;
+        uint8_t  key = 0;
+        if(Pressed(data, kNT_button3))
+            key |= 1;
+        if(Pressed(data, kNT_button4))
+        {
+            if(t.state == TestRun::Result)
+                t.sound_page = !t.sound_page;
+            else
+                key |= 2;
+        }
+        if(Pressed(data, kNT_encoderButtonL))
+            key |= 4;
+        if(Pressed(data, kNT_encoderButtonR))
+            t.held = !t.held;
+        if(key)
+            t.key = key;
+        return;
+    }
     // Back on Perseids' own screen: pending slot settings count now.
     for(int m = 0; m < kNumModSlots; ++m)
         if(a->mod_pending_since[m])
@@ -2864,6 +3480,253 @@ void drawInverted( int x0, int y0, int x1, int y1, int tx, int ty, const char* s
 #endif
 }
 
+// Test run: everything on one screen, "31%" style numbers.
+int TestPercent(char* buff, int mille)
+{
+    if(mille < 0)
+    {
+        std::strcpy(buff, "--");
+        return 2;
+    }
+    int len = NT_intToString(buff, (mille + 5) / 10);
+    buff[len++] = '%';
+    buff[len]   = 0;
+    return len;
+}
+
+void DrawTestRow(int x, int y, int nr, const char* name, const TestRun::Row& w, bool peak)
+{
+    char      buff[16];
+    const int c = w.avg < 0 && w.rating == 0 ? 4 : ((w.flags & 2) ? 15 : 12);
+    NT_intToString(buff, nr);
+    NT_drawText(x + 8, y, buff, 6, kNT_textRight, kNT_textTiny);
+    NT_drawText(x + 11, y, name, c, kNT_textLeft, kNT_textTiny);
+    if(w.flags & 2)
+        NT_drawText(x + 108, y, "STOP", 15, kNT_textRight, kNT_textTiny);
+    else
+    {
+        TestPercent(buff, w.avg);
+        NT_drawText(x + 92, y, buff, 15, kNT_textRight, kNT_textTiny);
+        if(peak && w.peak >= 0)
+        {
+            TestPercent(buff, w.peak);
+            NT_drawText(x + 110, y, buff, 8, kNT_textRight, kNT_textTiny);
+        }
+    }
+    const char* r = w.rating == 1 ? "+" : (w.rating == 2 ? "-" : "");
+    NT_drawText(x + 117, y, r, 15, kNT_textLeft, kNT_textTiny);
+    if(w.flags & 1) // thinned: the value no longer shows the full demand
+        NT_drawText(x + 122, y, "~", 15, kNT_textLeft, kNT_textTiny);
+}
+
+void DrawTest(PerseidsAlgorithm* a)
+{
+    TestRun& t = *a->test;
+    char     buff[48];
+    const TestRun::State state = t.state;
+
+    if(state == TestRun::Result)
+    {
+        NT_drawText(0, 8, t.sound_page ? "TEST: KLANG" : "TEST: CPU", 15);
+        NT_drawText(82, 7, kVersion, 8, kNT_textLeft, kNT_textTiny);
+        NT_drawText(255, 7, t.sound_page ? "3 FERTIG  4 CPU" : "3 FERTIG  4 KLANG", 10, kNT_textRight, kNT_textTiny);
+        if(t.sound_page)
+            for(int i = 0; i < kTestSounds; ++i)
+            {
+                DrawTestRow(0, 16 + i * 8, i + 1, kTestSoundPlan[i].name, t.sound[i], true);
+                NT_drawText(128, 16 + i * 8,
+                            t.sound[i].rating == 1 ? "GUT" : (t.sound[i].rating == 2 ? "SCHLECHT" : "--"),
+                            t.sound[i].rating ? 15 : 4, kNT_textLeft, kNT_textTiny);
+            }
+        else
+            for(int i = 0; i < kTestSteps; ++i)
+                DrawTestRow(i < 7 ? 0 : 130, 16 + (i < 7 ? i : i - 7) * 8 - (i < 7 ? i / 2 : (i - 7) / 2),
+                            i + 1, kTestPlan[i].name, t.cpu[i], true);
+        return;
+    }
+
+    if(state == TestRun::Ready)
+    {
+        NT_drawText(0, 8, "TEST", 15);
+        NT_drawText(32, 8, t.mode == 1 ? "Quick: 5 Schritte, ca. 2 min"
+                                       : (t.mode == 2 ? "Full: 13 Schritte, ca. 4 min" : "Sound: 6 Klangproben"), 12);
+        NT_drawText(0, 24, "Testsignal ist eingebaut, kein Kabel noetig.", 10);
+        NT_drawText(0, 36, "Achtung: Die Trails werden geleert!", 15);
+        NT_drawText(0, 48, "Deine Einstellungen bleiben erhalten.", 10);
+        NT_drawText(0, 62, "TASTE 3: START", 15, kNT_textLeft, kNT_textTiny);
+        NT_drawText(90, 62, "TASTE 4: ABBRECHEN", 8, kNT_textLeft, kNT_textTiny);
+        return;
+    }
+
+    // Header: TEST 2/5, step number and name.
+    const int   k    = TestStepAt(t, t.idx);
+    const char* name = t.mode == 3 ? kTestSoundPlan[k].name : kTestPlan[k].name;
+    std::strcpy(buff, "TEST ");
+    NT_intToString(buff + std::strlen(buff), t.idx + 1);
+    AppendStr(buff, "/");
+    NT_intToString(buff + std::strlen(buff), TestCount(t));
+    NT_drawText(0, 8, buff, 10);
+    if(t.mode != 3)
+    {
+        std::strcpy(buff, "Schritt ");
+        NT_intToString(buff + 8, k + 1);
+        NT_drawText(60, 8, buff, 10);
+    }
+    NT_drawText(0, 23, name, 15);
+
+    const char* what  = "";
+    float       total = 1.f;
+    float       at    = t.t;
+    switch(state)
+    {
+        case TestRun::Fill:
+            what  = "Testsignal wird aufgenommen";
+            total = static_cast<float>(t.takes);
+            at    = static_cast<float>(t.take);
+            break;
+        case TestRun::Settle: what = "Einschwingen"; total = kTestSettleS; break;
+        case TestRun::Measure: what = "Messung"; total = kTestMeasureS; break;
+        case TestRun::Listen: what = kTestSoundPlan[k].hint; total = kTestListenS; break;
+        case TestRun::Rest: what = "Pause"; total = kTestRestS; break;
+        default: what = "Ende"; break;
+    }
+    if(t.held)
+        what = "ANGEHALTEN";
+    NT_drawText(0, 36, what, t.held ? 15 : 9);
+    DrawBar(0, 41, 190, 5, Clampf(at / total, 0.f, 1.f), 12);
+
+    // Right side: the load, live or (in the pause) the result.
+    const TestRun::Row& w    = TestRow(t);
+    const bool          done = state == TestRun::Rest && t.mode != 3;
+#ifdef PERSEIDS_HAS_CYCLES
+    TestPercent(buff, done ? w.avg : static_cast<int>(t.share * 1000.f));
+#else
+    std::strcpy(buff, "--");
+#endif
+    NT_drawText(255, 8, done ? "ERGEBNIS" : "CPU JETZT", 6, kNT_textRight, kNT_textTiny);
+    NT_drawText(255, 28, (done && (w.flags & 2)) ? "STOP" : buff, 15, kNT_textRight, kNT_textLarge);
+    if(done && w.peak >= 0)
+    {
+        std::strcpy(buff, "SPITZE ");
+        TestPercent(buff + 7, w.peak);
+        NT_drawText(255, 37, buff, 8, kNT_textRight, kNT_textTiny);
+    }
+    if(w.rating)
+        NT_drawText(255, 47, w.rating == 1 ? "GUT" : "SCHLECHT", 15, kNT_textRight, kNT_textTiny);
+    else if(w.flags & 1)
+        NT_drawText(255, 47, "AUSGEDUENNT", 10, kNT_textRight, kNT_textTiny);
+
+    NT_drawText(0, 62, "ENC L: ENDE", 8, kNT_textLeft, kNT_textTiny);
+    NT_drawText(62, 62, t.held ? "ENC R: WEITER" : "ENC R: PAUSE", 8, kNT_textLeft, kNT_textTiny);
+    if(state != TestRun::Fill && state != TestRun::Leave)
+    {
+        NT_drawText(140, 62, "3: GUT", 12, kNT_textLeft, kNT_textTiny);
+        NT_drawText(188, 62, "4: SCHLECHT", 12, kNT_textLeft, kNT_textTiny);
+    }
+}
+
+#ifdef PERSEIDS_HAS_CYCLES
+// The protocol travels with the preset: save the preset after a run and the
+// numbers are in its .json file under "perseids_test".
+// Row: [number, CPU average, CPU peak (per mille), flags, rating].
+void WriteRows(_NT_jsonStream& stream, const char* name, const TestRun::Row* w, int n)
+{
+    stream.addMemberName(name);
+    stream.openArray();
+    for(int i = 0; i < n; ++i)
+    {
+        stream.openArray();
+        stream.addNumber(i + 1);
+        stream.addNumber(static_cast<int>(w[i].avg));
+        stream.addNumber(static_cast<int>(w[i].peak));
+        stream.addNumber(static_cast<int>(w[i].flags));
+        stream.addNumber(static_cast<int>(w[i].rating));
+        stream.closeArray();
+    }
+    stream.closeArray();
+}
+
+bool ReadRows(_NT_jsonParse& parse, TestRun::Row* w, int n)
+{
+    int rows = 0;
+    if(!parse.numberOfArrayElements(rows))
+        return false;
+    for(int i = 0; i < rows; ++i)
+    {
+        int fields = 0;
+        if(!parse.numberOfArrayElements(fields))
+            return false;
+        int x[5] = {0, -1, -1, 0, 0};
+        for(int k = 0; k < fields; ++k)
+        {
+            int v = 0;
+            if(!parse.number(v))
+                return false;
+            if(k < 5)
+                x[k] = v;
+        }
+        if(x[0] >= 1 && x[0] <= n)
+            w[x[0] - 1] = {static_cast<int16_t>(x[1]), static_cast<int16_t>(x[2]), static_cast<uint8_t>(x[3]),
+                           static_cast<uint8_t>(x[4] > 2 ? 0 : x[4])};
+    }
+    return true;
+}
+
+void serialise(_NT_algorithm* self, _NT_jsonStream& stream)
+{
+    PerseidsAlgorithm* a = static_cast<PerseidsAlgorithm*>(self);
+    bool any = false; // no run, no entry: presets stay as they were
+    for(const TestRun::Row& w : a->test->cpu)
+        any = any || w.avg >= 0 || w.rating;
+    for(const TestRun::Row& w : a->test->sound)
+        any = any || w.avg >= 0 || w.rating;
+    if(!any)
+        return;
+    stream.addMemberName("perseids_test");
+    stream.openObject();
+    stream.addMemberName("version");
+    stream.addString(PERSEIDS_NT_VERSION);
+    stream.addMemberName("sample_rate");
+    stream.addNumber(static_cast<int>(NT_globals.sampleRate));
+    WriteRows(stream, "cpu", a->test->cpu, kTestSteps);
+    WriteRows(stream, "sound", a->test->sound, kTestSounds);
+    stream.closeObject();
+}
+
+bool deserialise(_NT_algorithm* self, _NT_jsonParse& parse)
+{
+    PerseidsAlgorithm* a   = static_cast<PerseidsAlgorithm*>(self);
+    int                num = 0;
+    if(!parse.numberOfObjectMembers(num))
+        return false;
+    for(int i = 0; i < num; ++i)
+    {
+        if(!parse.matchName("perseids_test"))
+        {
+            if(!parse.skipMember())
+                return false;
+            continue;
+        }
+        int members = 0;
+        if(!parse.numberOfObjectMembers(members))
+            return false;
+        for(int k = 0; k < members; ++k)
+        {
+            bool ok;
+            if(parse.matchName("cpu"))
+                ok = ReadRows(parse, a->test->cpu, kTestSteps);
+            else if(parse.matchName("sound"))
+                ok = ReadRows(parse, a->test->sound, kTestSounds);
+            else
+                ok = parse.skipMember();
+            if(!ok)
+                return false;
+        }
+    }
+    return true;
+}
+#endif
+
 bool draw(_NT_algorithm* self)
 {
     PerseidsAlgorithm* a = static_cast<PerseidsAlgorithm*>(self);
@@ -2882,6 +3745,11 @@ bool draw(_NT_algorithm* self)
     }
     if(pages_changed)
         NT_updateParameterPages(NT_algorithmIndex(a));
+    if(a->test->state != TestRun::Idle)
+    {
+        DrawTest(a);
+        return true;
+    }
     const Engines& e = *a->eng;
     char           buff[24];
 
@@ -3079,8 +3947,13 @@ const _NT_factory kFactory = {
     .hasCustomUi                 = hasCustomUi,
     .customUi                    = customUi,
     .setupUi                     = setupUi,
+#ifdef PERSEIDS_HAS_CYCLES
+    .serialise                   = serialise,
+    .deserialise                 = deserialise,
+#else
     .serialise                   = nullptr,
     .deserialise                 = nullptr,
+#endif
     .midiSysEx                   = nullptr,
     .parameterUiPrefix           = nullptr,
     .parameterString             = parameterString,

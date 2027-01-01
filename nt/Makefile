@@ -79,7 +79,8 @@ check-syms:
 	@echo "Undefined symbols (resolved by the NT firmware):"
 	@bad=0; for s in $$(arm-none-eabi-nm -u plugins/perseids.o | awk '{print $$2}'); do \
 	  if grep -qx "$$s" hw_symbols.txt; then echo "  $$s"; \
-	  elif echo "$$s" | grep -q '^NT_' && grep -qw "$$s" $(NT_API_PATH)/include/distingnt/api.h; then echo "  $$s"; \
+	  elif echo "$$s" | grep -qE '^_ZNK?14_NT_jsonStream|^_ZNK?13_NT_jsonParse'; then echo "  $$s   (API: serialisation.h)"; \
+  elif echo "$$s" | grep -q '^NT_' && grep -qw "$$s" $(NT_API_PATH)/include/distingnt/api.h; then echo "  $$s"; \
 	  else echo "  $$s   <-- not known to be exported by the NT"; bad=1; fi; done; \
 	exit $$bad
 

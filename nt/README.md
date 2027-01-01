@@ -186,6 +186,7 @@ Die Version steht im Display neben „PERSEIDS“ und in der Algorithmus-Beschre
 | 0.35 | Rich ohne blechernes Nachklingen: Höhen klingen so schnell ab wie im Original, Rauschspitzen über 600 Hz werden nicht mehr als Teiltöne gehalten, hohe Teiltöne wandern nicht mehr und setzen früher ein; Chorus ohne tiefe Schwebungslöcher. Classic und Swarm unverändert |
 | 0.36 | *Breath* ohne Trommelwirbel: öffnet nur bei anhaltendem Rauschen, das sich nicht periodisch wiederholt, nicht mehr im Takt eines Vibratos, beim Akkordwechsel oder bei tiefen Saiten. Auch dunkles Rauschen ohne Höhen zählt. Alles andere unverändert |
 | 0.37 | Ear Candy, ab Werk aus (bitgleich zu v0.36): *Meteors* (Spectra, nur Rich), *Grain chord* und *Chord notes* (Swarm), beide Anteile auch als Mod-Ziele am Ende der Liste. *CPU limit* bis 90 % |
+| 0.38 | Eingebauter Testlauf (*Test mode*, Seite *Display*): eigenes Testsignal, stellt die Schritte des Testplans selbst ein, misst die CPU-Last und zeigt ein Protokoll. Klang und Werkseinstellungen wie v0.37 |
 
 ## Spectra: Classic und Rich
 
@@ -217,10 +218,19 @@ In der Firmware bleibt `SpectraParamValues::rich` auf `false`, Spectra klingt do
 
 **CPU limit** (Seite *Engines*, 30–90 %, ab Werk 50 % wie bisher): Anteil des NT, ab dem Perseids sich ausdünnt. Zuerst Swarm wie bisher, in Rich zusätzlich langsam die Zahl der Teiltöne. Classic wird nicht ausgedünnt.
 
+## Testlauf (seit v0.38)
+
+*Test mode* auf der Seite *Display*, dann zur Perseids-Oberfläche: **Quick** (Schritte 1, 2, 4, 7, 11, ca. 2 min), **Full** (alle 13, ca. 4 min), **Sound** (6 Hörproben, je bis 60 s), **Results** (letztes Protokoll). Taste 3 startet. Das Testsignal entsteht im Plug-in, der Eingang ist solange abgetrennt.
+
+- Je Schritt: fünf Trails aufnehmen, 4 s einschwingen, 8 s messen, 6 s Pause. Encoder R drücken hält an, Encoder L drücken beendet, Taste 3 = gut, Taste 4 = schlecht.
+- **Der Lauf leert die Trails.** Die eigenen Einstellungen werden nicht angefasst.
+- Protokoll: Mittelwert und Spitze in Prozent, `+`/`-` = Urteil, `~` = der CPU-Regler hat ausgedünnt, `STOP` = über 93 % abgebrochen. Gemessen wird nur der Anteil von Perseids, nicht die anderen Algorithmen.
+- Das Protokoll wird mit dem Preset gespeichert (`perseids_test`: je Zeile Schritt, Mittel und Spitze in Promille, Flags, Urteil).
+
 ## Stand
 
 - Nativ getestet (über 110 Prüfungen je Fassung, NT- und nt_emu-Fassung), DLL unter Wine mit einem nt_emu-artigen Host geladen und gespielt.
-- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.32 bis v0.37 dort noch nicht gemessen.
+- Läuft in nt_emu (VCV Rack, Windows), bestätigt am 10.10.2026. Am disting NT (Firmware 1.20.1) lädt v0.30, CPU allein 25–35 % (30.12.2026); v0.32 bis v0.38 dort noch nicht gemessen.
 - Firmware: Umbau der Engines bitgleich (Golden-Test vor/nach, 40 s Audio), Firmware-Link mit libDaisy geprüft.
 
 ## Offene Fragen

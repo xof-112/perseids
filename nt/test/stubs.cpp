@@ -25,7 +25,8 @@ void (*g_parameterChanged)(_NT_algorithm*, int) = nullptr;
 bool g_logDraw = false;
 
 static uint32_t s_cycles = 0;
-uint32_t NT_getCpuCycleCount(void) { return s_cycles += 1000; }
+uint32_t        g_cycles_per_call = 1000; // what one step() seems to cost
+uint32_t NT_getCpuCycleCount(void) { return s_cycles += g_cycles_per_call; }
 int32_t  NT_algorithmIndex(const _NT_algorithm*) { return 0; }
 uint32_t NT_parameterOffset(void) { return 0; }
 void     NT_requestSetupUi(void) {}
