@@ -180,6 +180,11 @@ enum
     kParamDensity,
     kParamCpuLimit,
 
+    // v0.37, off by default.
+    kParamMeteors, // Rich only
+    kParamGrainChord,
+    kParamChordNotes,
+
     kNumParams,
 };
 
@@ -257,6 +262,7 @@ const uint8_t kModTargets[] = {
     ModParam(11, kModAmount), ModParam(11, kModOffset), ModParam(11, kModRate),
     // Added in v0.34 at the end: patches store the destination by number.
     kParamSpectraWidth, kParamBreath, kParamGrainLength, kParamGrainJitter,
+    kParamMeteors, kParamGrainChord, // v0.37
 };
 const char* const kModTargetNames[] = {
     "None", // first entry: turn the destination fully left to switch a slot off
@@ -283,7 +289,7 @@ const char* const kModTargetNames[] = {
     "Mod 10 amount", "Mod 10 offset", "Mod 10 LFO rate",
     "Mod 11 amount", "Mod 11 offset", "Mod 11 LFO rate",
     "Mod 12 amount", "Mod 12 offset", "Mod 12 LFO rate",
-    "Spectra width", "Breath", "Grain length", "Grain jitter",
+    "Spectra width", "Breath", "Grain length", "Grain jitter", "Meteors", "Grain chord",
     nullptr,
 };
 constexpr int kNumModTargets = static_cast<int>(sizeof(kModTargets));
@@ -291,7 +297,7 @@ constexpr int kNumModTargets = static_cast<int>(sizeof(kModTargets));
 // modulated (index = target index, 0 = Off has no marked form).
 const char* const kModTargetMarked[] = {
     nullptr, "Count ~", "Threshold ~", "Cont. Rec ~", "Overwrite ~", "Capture ~", "Play ~", "Buffer ~", "Hold ~", "Fade in ~", "Fade out ~", "Blend ~", "Pitch Spectra ~", "Pitch Swarm ~", "Output level ~", "Partials ~", "Waveshape ~", "Umbra/Aurora ~", "Ensemble ~", "Size ~", "Spread ~", "Scan ~", "Scatter ~", "Atmosphere ~", "Direction ~", "Level 1 ~", "Level 2 ~", "Level 3 ~", "Level 4 ~", "Level 5 ~", "Lock 1 ~", "Lock 2 ~", "Lock 3 ~", "Lock 4 ~", "Lock 5 ~", "Solo 1 ~", "Solo 2 ~", "Solo 3 ~", "Solo 4 ~", "Solo 5 ~", "Dry/Wet ~", "Reso mix ~", "Reso decay ~", "Reso damping ~", "Reso spread ~", "Reso pitch ~", "Reso quantize ~", "Reso scale ~", "Reso tuning ~", "Mod 1 amount ~", "Mod 1 offset ~", "Mod 1 LFO rate ~", "Mod 2 amount ~", "Mod 2 offset ~", "Mod 2 LFO rate ~", "Mod 3 amount ~", "Mod 3 offset ~", "Mod 3 LFO rate ~", "Mod 4 amount ~", "Mod 4 offset ~", "Mod 4 LFO rate ~", "Mod 5 amount ~", "Mod 5 offset ~", "Mod 5 LFO rate ~", "Mod 6 amount ~", "Mod 6 offset ~", "Mod 6 LFO rate ~", "Mod 7 amount ~", "Mod 7 offset ~", "Mod 7 LFO rate ~", "Mod 8 amount ~", "Mod 8 offset ~", "Mod 8 LFO rate ~", "Mod 9 amount ~", "Mod 9 offset ~", "Mod 9 LFO rate ~", "Mod 10 amount ~", "Mod 10 offset ~", "Mod 10 LFO rate ~", "Mod 11 amount ~", "Mod 11 offset ~", "Mod 11 LFO rate ~", "Mod 12 amount ~", "Mod 12 offset ~", "Mod 12 LFO rate ~",
-    "Spectra width ~", "Breath ~", "Grain length ~", "Grain jitter ~"};
+    "Spectra width ~", "Breath ~", "Grain length ~", "Grain jitter ~", "Meteors ~", "Grain chord ~"};
 static_assert(sizeof(kModTargetMarked) / sizeof(kModTargetMarked[0]) == sizeof(kModTargets),
               "every mod target needs a marked name");
 const char* const kModModes[] = {"Around base", "Override", nullptr};
@@ -319,7 +325,7 @@ static_assert(sizeof(kModTargetNames) / sizeof(kModTargetNames[0]) == sizeof(kMo
 
 // Plug-in version, shown in the display header and the algorithm description.
 // History in README.md (Versionen).
-#define PERSEIDS_NT_VERSION "0.36"
+#define PERSEIDS_NT_VERSION "0.37"
 const char* const kVersion = "v" PERSEIDS_NT_VERSION;
 
 // Level match. Swarm (overlapping grains) comes out louder than Spectra (one
@@ -362,6 +368,7 @@ const char* const kSpectraWaves[]  = {"Raw", "Clean", nullptr};
 const char* const kAnalysisModes[] = {"Trail mix", "Per Trail", nullptr};
 const char* const kGrainReading[]  = {"Linear", "Cubic", nullptr};
 const char* const kDensities[]     = {"x1", "x2", nullptr};
+const char* const kChordNotes[]    = {"Octaves", "Fifths", "Open", "Shimmer", nullptr};
 const char* const kSpectraModes[] = {"Classic", "Rich", nullptr};
 const char* const kMatchSpeeds[] = {"Slow", "Medium", "Fast", nullptr};
 const char* const kClockRes[]    = {"1 PPQN", "2 PPQN", "4 PPQN", "24 PPQN", nullptr};
@@ -530,7 +537,11 @@ const _NT_parameter kParameterDefs[kNumParams] = {
     P_ENUM("Grain reading", 1, 0, kGrainReading)
     P_ENUM("Density", 1, 0, kDensities)
     // Share of the NT's CPU at which Perseids starts to thin itself out.
-    P_NUM("CPU limit", 30, 80, 50, kNT_unitPercent, 0)
+    P_NUM("CPU limit", 30, 90, 50, kNT_unitPercent, 0)
+
+    P_NUM("Meteors", 0, 100, 0, kNT_unitPercent, 0)
+    P_NUM("Grain chord", 0, 100, 0, kNT_unitPercent, 0)
+    P_ENUM("Chord notes", 3, 0, kChordNotes)
 };
 
 const uint8_t kPageTrails[]  = {kParamCount, kParamThreshold, kParamContRec,
@@ -542,10 +553,11 @@ const uint8_t kPageEngines[] = {kParamBlend, kParamDryWet, kParamLevelMatch, kPa
 const uint8_t kPageSpectra[] = {kParamPartials, kParamWaveshape, kParamUmbra,
                                 kParamEnsemble, kParamSpectraMode, kParamSpectraWidth,
                                 kParamEnsembleMode, kParamSpectraWaves, kParamBreath,
-                                kParamBassDetail, kParamAnalysis};
+                                kParamBassDetail, kParamAnalysis, kParamMeteors};
 const uint8_t kPageSwarm[]   = {kParamSize, kParamSpread, kParamScan, kParamScatter,
                                 kParamAtmosphere, kParamDirection, kParamGrainLength,
-                                kParamGrainJitter, kParamGrainReading, kParamDensity};
+                                kParamGrainJitter, kParamGrainReading, kParamDensity,
+                                kParamGrainChord, kParamChordNotes};
 const uint8_t kPageMixer[]   = {
     kParamTrailLevel1, kParamTrailLevel1 + 1, kParamTrailLevel1 + 2,
     kParamTrailLevel1 + 3, kParamTrailLevel1 + 4,
@@ -938,6 +950,7 @@ void ReadParams(PerseidsAlgorithm* a)
     s.chorus        = ParamValue(a, kParamEnsembleMode) != 0;
     s.clean         = ParamValue(a, kParamSpectraWaves) != 0;
     s.breath        = Pv(a, kParamBreath) * 0.01f;
+    s.meteors       = Pv(a, kParamMeteors) * 0.01f;
     s.bass          = ParamValue(a, kParamBassDetail) != 0;
     a->per_trail    = s.rich && ParamValue(a, kParamAnalysis) != 0;
     a->cpu_limit    = static_cast<float>(ParamValue(a, kParamCpuLimit)) * 0.01f;
@@ -955,6 +968,8 @@ void ReadParams(PerseidsAlgorithm* a)
     w.direction         = static_cast<float>(PvI(a, kParamDirection));
     w.grain_s           = Pv(a, kParamGrainLength) * 0.001f;
     w.jitter            = Pv(a, kParamGrainJitter) * 0.01f;
+    w.chord             = Pv(a, kParamGrainChord) * 0.01f;
+    w.chord_type        = ParamValue(a, kParamChordNotes);
     w.cubic             = ParamValue(a, kParamGrainReading) != 0;
     w.density           = ParamValue(a, kParamDensity) != 0 ? 2.f : 1.f;
 
@@ -1534,6 +1549,9 @@ void SyncSpectra(PerseidsAlgorithm* a)
         if(p.partials > share)
             p.partials = share;
         p.spread = 0.4f;
+        // Several engines, one sky: as many meteors as with one. (The rate
+        // goes with the square; at full it is a little livelier.)
+        p.meteors /= std::sqrt(Clampf(a->capture_p.count, 1.f, static_cast<float>(kTrailCount)));
     }
     for(size_t t = 0; t < kTrailCount; ++t)
     {

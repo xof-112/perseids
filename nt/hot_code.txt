@@ -7,6 +7,7 @@ nt_tanhf
 13SpectraEngine11ProcessRich
 13SpectraEngine11RenderClean
 13SpectraEngine9AddBreath
+13SpectraEngine10AddMeteors
 13SpectraEngine9PushInput
 13SpectraEngine7FastSin
 13SpectraEngine14ConsumeTargets

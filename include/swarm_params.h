@@ -38,6 +38,8 @@ struct SwarmParamValues
     float jitter       = 0.f;   // 0..1 — spawn intervals drift apart
     bool  cubic        = false; // 4-point instead of linear reading
     float density      = 1.f;   // multiplies size (limit: kMaxGrains)
+    float chord        = 0.f;   // 0..1 — share of grains moved to a chord note
+    int   chord_type   = 0;     // 0 Octaves · 1 Fifths · 2 Open · 3 Shimmer
 };
 
 } // namespace perseids

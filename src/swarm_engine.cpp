@@ -367,18 +367,41 @@ void SwarmEngine::SpawnGrain(size_t trail,
             dir_sign = (NextRand() < 0.5f) ? -1.f : 1.f;
     }
 
+    // Grain chord: some grains play an interval of the Trail. Higher ones are
+    // softer, so the original stays the root of the cloud.
+    float interval = 1.f;
+    float weight   = 1.f;
+    if(params_.chord > 0.f && NextRand() < params_.chord)
+    {
+        struct Note
+        {
+            float ratio, weight;
+        };
+        constexpr Note kDown = {0.5f, 0.9f}, kFifth = {1.4983071f, 0.85f}, kUp = {2.f, 0.75f},
+                       kUpFifth = {2.9966142f, 0.55f}, kTwoUp = {4.f, 0.42f};
+        static constexpr Note kChords[4][4] = {{kUp, kDown, kUp, kDown},
+                                               {kFifth, kUp, kFifth, kUp},
+                                               {kDown, kFifth, kUp, kUpFifth},
+                                               {kUp, kUpFifth, kTwoUp, kUp}};
+        const int type = params_.chord_type < 0 ? 0 : (params_.chord_type > 3 ? 3 : params_.chord_type);
+        int       k    = static_cast<int>(NextRand() * 4.f);
+        k              = k > 3 ? 3 : k;
+        interval       = kChords[type][k].ratio;
+        weight         = kChords[type][k].weight;
+    }
+
     Grain& g  = grains_[slot];
     g.active  = true;
     g.trail   = trail;
     g.pos     = start;
-    g.incr    = pitch * dir_sign;
+    g.incr    = pitch * dir_sign * interval;
     g.age     = 0.f;
     g.age_inc = 1.f / (dur_n > 1.f ? dur_n : 1.f);
     g.pan_l   = pl * norm;
     g.pan_r   = pr * norm;
     // Relative grain weight; live Trail gain (level×fade×play) applied in Process
     // so soft-replace fades mute grains without a hard cut.
-    g.amp     = 1.f;
+    g.amp     = weight;
 
     const CaptureEngine::SwarmTrailView& v = capture_->SwarmViews()[trail];
     float       el = g.pan_l * v.pan_l;

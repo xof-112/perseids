@@ -125,6 +125,10 @@ void SpectraEngine::Init(float sample_rate, const Buffers& buffers)
     bass_phase_        = 0;
     bass_valid_        = false;
     breath_rng_        = 0x2545F491u;
+    meteor_rng_        = 0x1F123BB5u;
+    meteor_wait_       = 0.3f;
+    for(Meteor& m : meteor_)
+        m = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
     breath_verdict_ = breath_power_ = breath_aperiodic_ = 0.f;
     std::memset(breath_ac_, 0, sizeof(breath_ac_));
     std::memset(breath_level_, 0, sizeof(breath_level_));
@@ -1690,6 +1694,110 @@ void SpectraEngine::AddBreath(float* out_l, float* out_r, size_t size)
     breath_rng_ = r;
 }
 
+void SpectraEngine::AddMeteors(float* out_l, float* out_r, size_t size)
+{
+    const float amount = Clampf(params_.meteors, 0.f, 1.f);
+    const float dt     = static_cast<float>(size) * sample_rate_inv_;
+    auto        rnd    = [this]() -> float {
+        meteor_rng_ ^= meteor_rng_ << 13;
+        meteor_rng_ ^= meteor_rng_ >> 17;
+        meteor_rng_ ^= meteor_rng_ << 5;
+        return static_cast<float>(meteor_rng_ >> 8) * (1.f / 16777216.f);
+    };
+
+    if(amount > 0.f)
+        meteor_wait_ -= dt;
+    if(amount > 0.f && meteor_wait_ <= 0.f)
+    {
+        // 0.2 … 3 per second, never in step.
+        meteor_wait_ = (0.4f + 1.2f * rnd()) / (0.2f + 2.8f * amount * amount);
+
+        size_t slot = 0;
+        while(slot < kMeteors && meteor_[slot].life > 0.f)
+            ++slot;
+        // Any partial that is clearly heard may send one.
+        float  power = 0.f, top = 0.f;
+        size_t n = 0;
+        size_t pick[kMaxPartials];
+        for(size_t i = 0; i < kMaxPartials; ++i)
+        {
+            power += osc_amp_[i] * osc_amp_[i];
+            if(osc_amp_[i] > top)
+                top = osc_amp_[i];
+        }
+        for(size_t i = 0; i < kMaxPartials; ++i)
+            if(osc_amp_[i] > 0.05f * top && osc_freq_[i] > 60.f && osc_freq_[i] < 3600.f)
+                pick[n++] = i;
+        if(slot < kMeteors && n > 0 && power > 1e-6f)
+        {
+            size_t k = static_cast<size_t>(rnd() * static_cast<float>(n));
+            k        = k < n ? k : n - 1;
+            float f  = osc_freq_[pick[k]];
+            // Octaves of it, so a meteor always belongs to the harmony.
+            const float floor_hz = rnd() < 0.5f ? 900.f : 1800.f;
+            while(f < floor_hz)
+                f *= 2.f;
+            // Per Trail runs several engines: what each one plays stirs the
+            // dice, so they do not fire together.
+            meteor_rng_ ^= static_cast<uint32_t>(f * 977.f) | 1u;
+            if(meteor_rng_ == 0)
+                meteor_rng_ = 1;
+
+            Meteor& m = meteor_[slot];
+            m.freq    = f;
+            m.phase   = 0.25f; // starts at zero crossing of the triangle
+            m.age     = 0.f;
+            m.life    = 0.9f + 1.6f * rnd();
+            m.level   = std::sqrt(power) * (0.13f + 0.13f * amount) * (0.5f + 0.5f * rnd())
+                        * std::sqrt(900.f / f);
+            m.from    = (rnd() < 0.5f ? -1.f : 1.f) * (0.6f + 0.4f * rnd());
+            m.gl = m.gr = 0.f;
+        }
+    }
+
+    for(Meteor& m : meteor_)
+    {
+        if(m.life <= 0.f)
+            continue;
+        m.age += dt;
+        const float u   = m.age < m.life ? m.age / m.life : 1.f;
+        const float a   = m.age < 0.05f ? m.age * 20.f : 1.f;
+        const float v   = 1.f - u;
+        const float env = m.level * a * a * (3.f - 2.f * a) * v * v * v; // glows out
+        const float x   = Clampf((m.from * (1.f - 2.f * u) + 0.3f * center_smooth_) * width_smooth_,
+                                 -0.985f, 0.985f);
+        const float gl  = env * std::sqrt(1.f - x);
+        const float gr  = env * std::sqrt(1.f + x);
+        const float sl  = (gl - m.gl) / static_cast<float>(size);
+        const float sr  = (gr - m.gr) / static_cast<float>(size);
+        // Falls by about 20 cents on its way.
+        const float inc  = m.freq * (1.f - 0.012f * u) * sample_rate_inv_;
+        const float tail = 0.3f * v; // octave above, fades first
+        float       ph   = m.phase;
+        for(size_t n = 0; n < size; ++n)
+        {
+            ph += inc;
+            if(ph >= 1.f)
+                ph -= 1.f;
+            float p2 = 2.f * ph;
+            if(p2 >= 1.f)
+                p2 -= 1.f;
+            const float x1 = ph < 0.5f ? 4.f * ph - 1.f : 3.f - 4.f * ph;
+            const float x2 = p2 < 0.5f ? 4.f * p2 - 1.f : 3.f - 4.f * p2;
+            const float s1 = x1 * (1.5706268f + x1 * x1 * (-0.6432292f + x1 * x1 * 0.0727102f));
+            const float s2 = x2 * (1.5706268f + x2 * x2 * (-0.6432292f + x2 * x2 * 0.0727102f));
+            const float s  = s1 + tail * s2;
+            m.gl += sl;
+            m.gr += sr;
+            out_l[n] += s * m.gl;
+            out_r[n] += s * m.gr;
+        }
+        m.phase = ph;
+        if(u >= 1.f)
+            m.life = 0.f;
+    }
+}
+
 void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
 {
     // Side of each slot: golden-ratio sequence, so any few neighbours are
@@ -1824,6 +1932,10 @@ void SpectraEngine::ProcessRich(float* out_l, float* out_r, size_t size)
         out_l[n] = std::tanh(out_l[n]);
         out_r[n] = std::tanh(out_r[n]);
     }
+
+    // Behind the saturation: in front of it every meteor hissed against the
+    // chord (intermodulation).
+    AddMeteors(out_l, out_r, size);
 }
 
 } // namespace perseids

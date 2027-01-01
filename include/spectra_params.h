@@ -33,6 +33,7 @@ struct SpectraParamValues
     bool  chorus = false; // Ensemble = two beating oscillators, left and right
     bool  clean  = false; // band-limited saw and fold
     float breath = 0.f;   // 0..1 — noise share of the input, 0.5 = as measured
+    float meteors = 0.f;  // 0..1 — single partials flare up and cross the picture
     bool  bass   = false; // second, 4× finer analysis below 500 Hz
     float spread = 1.f;   // how far partials scatter around `center`
     float center = 0.f;   // −1..1 — position of the whole set (per-Trail use)

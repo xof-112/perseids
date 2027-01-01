@@ -134,6 +134,7 @@ class SpectraEngine
     };
     void  RenderClean(float& phase, float& fold_x, Voice v, float* out_l, float* out_r, size_t size);
     void  AddBreath(float* out_l, float* out_r, size_t size);
+    void  AddMeteors(float* out_l, float* out_r, size_t size);
     void  PublishTargets();
     void  ConsumeTargets();
     float PitchRatio() const;
@@ -250,6 +251,19 @@ class SpectraEngine
     float    breath_power_;
     float    breath_aperiodic_; // 1 = does not repeat
     uint32_t breath_rng_;
+
+    // Meteors: an octave of a sounding partial lights up, drifts from one
+    // side to the other and burns out.
+    struct Meteor
+    {
+        float freq, phase, age, life, level; // age and life in seconds
+        float from;                          // side it enters on, −1 … 1
+        float gl, gr;                        // gains at the end of the last block
+    };
+    static constexpr size_t kMeteors = 5;
+    Meteor   meteor_[kMeteors];
+    float    meteor_wait_; // seconds to the next one
+    uint32_t meteor_rng_;
     float               slew_amp_;
     float               slew_freq_;
     size_t              active_partials_;

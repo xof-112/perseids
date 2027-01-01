@@ -1020,6 +1020,52 @@ int main(int argc, char** argv)
                 WriteWav(g_out + "/swarm_new.wav", o);
         }
 
+        auto Pure = [](float hz, float secs, float volts) {
+            Signal t;
+            t.l.resize(static_cast<size_t>(secs * 48000.f));
+            for(size_t i = 0; i < t.l.size(); ++i)
+                t.l[i] = volts * std::sin(6.2831853 * std::fmod(static_cast<double>(hz) * i / 48000.0, 1.0));
+            t.r.assign(t.l.size(), 0.f);
+            return t;
+        };
+        // Grain chord: a 220 Hz Trail also sounds at its chord notes.
+        for(int type : {0, 1, 2, 3})
+        {
+            const float note[4] = {440.f, 329.63f, 110.f, 880.f};
+            float       g[2];
+            int         cl = 0;
+            for(int on : {0, 1})
+            {
+                Signal o = Play(Pure(220.f, 8.f, 3.f), 2.f, {{kParamGrainChord, on * 60}, {kParamChordNotes, type}, {kParamGrainLength, 300}}, 100);
+                g[on] = 0.f;
+                for(float f = note[type] - 6.f; f <= note[type] + 6.f; f += 1.f)
+                    g[on] = std::max(g[on], Goertzel(o.l, at, len, f));
+                cl += Clicks(o.l, 0.15f) + Clicks(o.r, 0.15f);
+            }
+            CHECK(g[1] > 5.f * g[0] && cl == 0, "Grain chord %s: %.0f Hz %.1f → %.1f, clicks %d",
+                  kChordNotes[type], note[type], g[0], g[1], cl);
+        }
+
+        // Meteors: treble flares over a low tone, off means off, no clicks.
+        for(int per : {0, 1})
+        {
+            float w[2];
+            int   cl = 0;
+            for(int on : {0, 1})
+            {
+                Signal o = Play(Pure(110.f, 12.f, 3.f), 2.f, {{kParamMeteors, on * 80}, {kParamAnalysis, per}}, 0);
+                float  e = 0.f;
+                for(float f = 850.f; f < 4000.f; f += 7.f)
+                {
+                    const float g = Goertzel(o.l, at, 5 * len, f);
+                    e += g * g;
+                }
+                w[on] = std::sqrt(e);
+                cl += Clicks(o.l, 0.15f) + Clicks(o.r, 0.15f);
+            }
+            CHECK(w[1] > 10.f * w[0] && cl == 0, "Meteors (%s): treble %.1f → %.1f, clicks %d", per ? "per Trail" : "mix", w[0], w[1], cl);
+        }
+
         // Per Trail and everything together; switched while playing.
         for(int all : {0, 1})
         {
@@ -1703,7 +1749,7 @@ int main(int argc, char** argv)
         fast += fast < 0.f ? 1.f : 0.f;
         CHECK(std::fabs(slow - 0.1f) < 0.01f && std::fabs(fast / 0.01f - 11.f) < 0.5f,
               "Mod the mod: slot 2 raises slot 1's LFO from %.1f Hz to %.1f Hz", slow / 0.1f, fast / 0.01f);
-        CHECK(kNumModTargets == 89, "mod targets incl. amount / offset / rate of all 12 slots (%d)", kNumModTargets);
+        CHECK(kNumModTargets == 91, "mod targets incl. amount / offset / rate of all 12 slots (%d)", kNumModTargets);
         g_alg = A.a;
     }
 
